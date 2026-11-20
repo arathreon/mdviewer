@@ -53,7 +53,8 @@ flowchart LR
 
 | Module | Job |
 |---|---|
-| `main.rs` | Starts the log, reads the settings, makes the first page, opens the window. |
+| `main.rs` | Starts the log, reads the settings, makes the first page, opens the window. Also `--register` and `--unregister`. |
+| `file_association.rs` | The decisions for opening Markdown files from File Explorer: the command line, when the question bar shows, when a moved program updates its registration (see [File association](#file-association)). |
 | `context.rs` | `Context`: the facts about one document (path, text, text without code, vault, repository, line-break setting). Rules and features only read it. |
 | `obsidian_vaults.rs` | Reads Obsidian's vault list (`obsidian\obsidian.json` in the configuration folder; on Windows `%APPDATA%`). |
 | `dialect/` | `Dialect` and `Rule` (data), and `detect`. One file for each dialect. `choices.rs`: the manual choice for each folder (`dialects.ini`). |
@@ -66,7 +67,7 @@ flowchart LR
 | `viewer.rs` | The window, the web view, the protocol handler, the CSP, the event loop. |
 | `network.rs` | The rules for network requests (the request filter of the platform asks them). |
 | `links.rs` | What a link click does. |
-| `platform/` | The code that is different on each operating system (see [Platforms](#platforms)). Only `platform/windows/` exists: the WebView2 options and request filter, the "Open" dialog, the Shell calls (open a link, show in File Explorer, work area), the base folders, and the Windows file-name rules. |
+| `platform/` | The code that is different on each operating system (see [Platforms](#platforms)). Only `platform/windows/` exists: the WebView2 options and request filter, the "Open" dialog and a message box, the Shell calls (open a link, show in File Explorer, work area), the registration for Markdown files, the base folders, and the Windows file-name rules. |
 | `assets.rs`, `build.rs` | The embedded browser files: our scripts and the libraries in `assets/vendor`. |
 | `settings.rs`, `paths.rs`, `logging.rs` | Settings file, program folders, log file. |
 | `assets/viewer.js` | Page script added by the web view: toolbar, keys, link clicks, link preview, history panel, scroll position, notices. |
@@ -74,7 +75,7 @@ flowchart LR
 | `assets/style.css` | The page style, light and dark. |
 
 The `unsafe` code is only in `platform/windows/` (`request_filter.rs`, `dialog.rs`,
-`shell.rs`). Each of these files only connects tested decisions (in other files) to
+`shell.rs`, `registration.rs`). Each of these files only connects tested decisions (in other files) to
 Windows.
 
 ## Opening a document
@@ -347,6 +348,8 @@ flowchart TD
 | A link preview that hides the real host (for example with U+202E) | web addresses are not decoded; direction characters are removed from local paths | JavaScript tests |
 | File paths (the user name) sent out with CSS attribute selectors | the history panel has paths only as text; a click sends an index, not a path; the "Dialect" tooltip names no folder | unit tests: no path in any attribute |
 | A document element that looks like a panel entry | only entries inside the real panel (`getElementById`, before the document) count | JavaScript test |
+| A document that answers "Yes" to the file association question | the answer is a fixed message (`association:yes`/`no`); Rust accepts it only while the page shows the question, and only the first one; documents cannot run scripts (CSP) | unit tests (messages, the bar only while asked); JavaScript tests |
+| Registry changes that the user did not want | only after "Yes" or `--register`; only keys below `HKEY_CURRENT_USER`; never the default value of `.md` or `UserChoice`; `--unregister` removes exactly what the registration writes | unit tests (written values = removed values); a test with the real registry below a temporary key |
 
 ## Settings, logging and folders
 
@@ -373,6 +376,36 @@ flowchart TD
 - The base folders (`%APPDATA%`, `%LOCALAPPDATA%`) come from `platform`; `paths.rs` adds
   `mdviewer` and refuses a missing or relative folder, on all systems.
 
+## File association
+
+mdviewer asks one time whether it should open Markdown files from File Explorer
+(`file_association.rs`, `platform/windows/registration.rs`):
+
+1. At the start, `should_ask` is true only in a release build with
+   `file_association = ask`. The viewer then keeps a flag ("question shown"), and each
+   page (`respond`) adds the question bar (`page::QUESTION_BAR`) above the document.
+   The bar is in the page flow, not a dialog: the user can read first.
+2. A click sends `association:yes` or `association:no`; the page script removes the
+   bar at once. The event loop clears the flag at the first answer; an answer without
+   the flag is ignored (a second protection behind the CSP).
+3. "Yes": registers this program (below `HKEY_CURRENT_USER\Software`), saves `yes`,
+   shows a notice and opens `ms-settings:defaultapps?registeredAppUser=mdviewer`.
+   Windows lets only the user set the default program (it protects `UserChoice` with a
+   hash), so mdviewer never writes it. If the registration fails, the setting stays
+   `ask`. "No": saves `no`.
+4. At each start of a release build with `yes`, `needs_new_path` compares the
+   registered program with this one. A moved program (zip folder moved, or a new version
+   in another folder) registers its new path. A missing registration is not made again.
+5. `--register` and `--unregister` change the decision later, also in debug builds
+   (they are a command of the user). A release build has no console, so they show the
+   result in a message box.
+
+The registration writes the `mdviewer.md` file type, an `OpenWithProgids` value for each
+extension of `page::MARKDOWN_EXTENSIONS` (the same list as the "Open" dialog), the
+`Applications\<exe>` key, `Software\mdviewer\Capabilities` and a value in
+`RegisteredApplications`. `--unregister` removes these keys and values, also the
+`Applications` key of a moved program, and never a shared key.
+
 ## Platforms
 
 Only Windows is supported now. All code that is different on each operating system is
@@ -393,7 +426,7 @@ A port to macOS (WKWebView) or Linux (WebKitGTK) must add `platform/macos/` or
 | `ORIGIN` | WebKit keeps `mdviewer://localhost`. `assets/viewer.js` has the Windows origin as text (a test checks that it is the same as `site::ORIGIN`); a port must give the origin to the script. `network::PAGE_HOST` is also the Windows host. |
 | File names | Linux file names are case-sensitive (`platform::same_name`). Many tests use Windows paths (`D:\…`); the tests of Windows-only behavior have `#[cfg(windows)]`. |
 | Keys | macOS uses Cmd+O, Cmd+W, Cmd+[ and Cmd+]. |
-| File association | macOS: `.app` bundle with `Info.plist` and the "open file" event. Linux: a `.desktop` file. |
+| File association | The decisions are shared (`file_association.rs`). macOS: `.app` bundle with `Info.plist` and the "open file" event. Linux: a `.desktop` file and `xdg-mime`. Each must give the five registration items of `platform/mod.rs`. |
 | CSS | `light-dark()` and `mask` need Safari 17.5 or a recent WebKitGTK. |
 | Memory and start time | The measurements are for WebView2 only. |
 
@@ -495,3 +528,9 @@ A port to macOS (WKWebView) or Linux (WebKitGTK) must add `platform/macos/` or
 | 2026-11-10 | A pre-release tag can add a suffix to the `Cargo.toml` version (`v0.1.0-rc.1`); a release tag cannot | Test builds before a release need no change of `Cargo.toml` and `Cargo.lock`. The zip name has the full tag version, so the files of two pre-releases differ. The exe reports the `Cargo.toml` version, but only in its log. A release must match exactly, so a final release cannot get a wrong version. |
 | 2026-11-10 | The KaTeX fonts get their own `OFL.txt` | The fonts use the SIL OFL 1.1 (their own metadata says so), not KaTeX's MIT license, and the npm package has no OFL text. |
 | 2026-11-10 | Dependabot for GitHub actions and Cargo: monthly, grouped, 14 days cooldown; not for `assets/vendor` | The actions are pinned to commit hashes, so they need a tool to get new versions. Grouping keeps the pull requests few; major crate updates are separate because they can need code changes. The cooldown is the same two-week rule as for the browser libraries and does not delay security updates. The browser libraries have no `package.json`, so Dependabot cannot see them. |
+| 2026-11-19 | Ask one time whether mdviewer opens Markdown files; save the answer; `--register`/`--unregister` for later | A zip program is found only if it asks. Asking again whenever mdviewer is not the default would nag a user who chose another program later. The author agreed. |
+| 2026-11-19 | A bar above the document, not a dialog | A modal dialog at the start would block the file that the user wanted to read. |
+| 2026-11-19 | "Yes" registers and opens the Windows page; mdviewer never sets the default program | Windows protects the choice (`UserChoice`) with a hash; only the user sets it. Going around it would be a hidden system change. |
+| 2026-11-19 | A moved program updates its own registration at the start, without a question | The user already said yes; a zip folder is often moved or a new version unpacked elsewhere. A missing registration is not made again, because the user can have removed it. |
+| 2026-11-19 | Only release builds ask and update the registration | `cargo run` and the window tests must not show the bar, and a debug build must never move the registration to `target\debug`. |
+| 2026-11-19 | Register all extensions of `MARKDOWN_EXTENSIONS`, only below `HKEY_CURRENT_USER` | The same list as the "Open" dialog. No administrator rights, and other users of the computer see no change. |

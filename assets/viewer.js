@@ -351,8 +351,24 @@
     ["mdviewer-forward", "forward"],
   ];
 
+  // The buttons of the question bar ("Open Markdown files with mdviewer?", only in
+  // release builds; see src/file_association.rs) and their answers. The bar goes away
+  // at once; Rust accepts only the first answer, and only while it asks.
+  const ANSWERS = [
+    ["mdviewer-question-yes", "association:yes"],
+    ["mdviewer-question-no", "association:no"],
+  ];
+
   document.addEventListener("click", (event) => {
     const target = event.target;
+    for (const [id, message] of ANSWERS) {
+      const button = byId(id);
+      if (button && target === button) {
+        byId("mdviewer-question")?.remove();
+        send(message);
+        return;
+      }
+    }
     for (const [id, message] of BUTTONS) {
       const button = byId(id);
       if (button && target === button) {

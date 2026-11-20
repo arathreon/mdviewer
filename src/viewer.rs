@@ -20,6 +20,7 @@
 use std::borrow::Cow;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -39,9 +40,10 @@ use crate::history::History;
 use crate::links::{self, LinkAction};
 use crate::page::{Page, first_markdown_file};
 use crate::settings::{
-    Choice, HistoryPanel, PanelWidth, RemoteImages, Settings, ThemeChoice, WindowState,
+    Choice, FileAssociation, HistoryPanel, PanelWidth, RemoteImages, Settings, ThemeChoice,
+    WindowState,
 };
-use crate::{assets, paths, platform, site, wiki};
+use crate::{assets, file_association, paths, platform, site, wiki};
 
 /// The name of the custom protocol.
 pub(crate) const PROTOCOL: &str = "mdviewer";
@@ -118,6 +120,9 @@ pub enum Message {
     PanelWidth(PanelWidth),
     /// The user chose a dialect in the "Dialect" selector, for the folder of the current file.
     Dialect(DialectChoice),
+    /// The user answered the question bar: `true` for "Yes" (register mdviewer for
+    /// Markdown files), `false` for "No". Accepted only while the bar shows.
+    FileAssociation(bool),
 }
 
 /// What the viewer reads at the start and saves when the user changes it.
@@ -131,6 +136,9 @@ pub struct Saved {
     pub dialects: FolderChoices,
     /// Where `dialects` is saved (`None`: not saved).
     pub dialects_path: Option<PathBuf>,
+    /// Whether the page asks if mdviewer should open Markdown files (see
+    /// `file_association::should_ask`).
+    pub ask_file_association: bool,
 }
 
 /// Opens the window, shows the page and waits until the user closes the window.
@@ -142,7 +150,13 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
         settings_path,
         mut dialects,
         dialects_path,
+        ask_file_association,
     } = saved;
+    // Whether the page shows the question bar. The page handler reads it for each page,
+    // and the event loop clears it at the first answer, so that later pages do not show
+    // the bar and a second answer is ignored.
+    let question = Arc::new(AtomicBool::new(ask_file_association));
+    let shown_question = Arc::clone(&question);
     // The page builder, the request filter and the event loop all read the settings.
     let settings = Arc::new(Mutex::new(settings));
     let initial = lock(&settings).clone();
@@ -199,6 +213,7 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                 &lock(&shown_page),
                 &lock(&page_settings),
                 &lock(&shown_history),
+                shown_question.load(Ordering::SeqCst),
             )
         })
         .with_initialization_script(SCRIPT)
@@ -424,6 +439,15 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                 &webview,
                 &page,
             ),
+            Event::UserEvent(Message::FileAssociation(yes)) => {
+                // A second protection behind the CSP: only an answer to a question that
+                // the page shows counts, and only the first one.
+                if question.swap(false, Ordering::SeqCst) {
+                    answer_question(yes, &webview, &settings, settings_path.as_deref());
+                } else {
+                    log::warn!("file association answer ignored: no question is shown");
+                }
+            }
             Event::UserEvent(Message::PageError(text)) => log::warn!("page: {text}"),
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -555,6 +579,48 @@ fn start_again(
     open_file(path, None, window, webview, page, dialects);
 }
 
+/// Does what the user answered in the question bar (the page script has already
+/// removed the bar).
+///
+/// "Yes" registers this program and opens the Windows page where the user selects the
+/// default program. If the registration fails, the setting stays "ask", so that the
+/// question comes again at the next start. "No" is saved, and mdviewer does not ask again.
+fn answer_question(
+    yes: bool,
+    webview: &WebView,
+    settings: &Mutex<Settings>,
+    settings_path: Option<&Path>,
+) {
+    let answer = if yes {
+        match file_association::current_program()
+            .and_then(|exe| platform::register_markdown_files(&exe).map(|()| exe))
+        {
+            Ok(exe) => {
+                log::info!("registered for Markdown files: {}", exe.display());
+                notice(
+                    webview,
+                    "mdviewer is registered. In the Windows settings, select mdviewer for .md files.",
+                );
+                if let Err(error) = platform::choose_default_program() {
+                    log::warn!("{error}");
+                }
+                FileAssociation::Yes
+            }
+            Err(error) => {
+                log::error!("cannot register for Markdown files: {error}");
+                notice(webview, &format!("Cannot register mdviewer: {error}"));
+                return;
+            }
+        }
+    } else {
+        log::info!("the user does not want mdviewer for Markdown files");
+        FileAssociation::No
+    };
+    let mut current = lock(settings);
+    current.file_association = answer;
+    save(&current, settings_path);
+}
+
 /// Shows a short message at the bottom of the page.
 fn notice(webview: &WebView, text: &str) {
     log::info!("notice: {text}");
@@ -599,11 +665,13 @@ fn save(settings: &Settings, path: Option<&Path>) {
     };
     match settings.save(path) {
         Ok(()) => log::info!(
-            "settings saved: theme {}, remote images {}, history panel {} ({} px)",
+            "settings saved: theme {}, remote images {}, history panel {} ({} px), \
+             file association {}",
             settings.theme.id(),
             settings.remote_images.id(),
             settings.history_panel.id(),
-            settings.history_panel_width.pixels()
+            settings.history_panel_width.pixels(),
+            settings.file_association.id()
         ),
         Err(error) => log::warn!("cannot save {}: {error}", path.display()),
     }
@@ -614,11 +682,14 @@ fn save(settings: &Settings, path: Option<&Path>) {
 /// 2. a viewer file (`/_mdviewer/...`, see [`assets`]). This path is reserved: it never
 ///    serves a file from the document folder, because the CSP allows scripts from it;
 /// 3. a local image or media file below the root folder (`Site::servable_file`).
+///
+/// `question`: the page shows the question bar (see `file_association.rs`).
 pub fn respond(
     path: &str,
     page: &Page,
     settings: &Settings,
     history: &History,
+    question: bool,
 ) -> Response<Cow<'static, [u8]>> {
     const HTML: &str = "text/html; charset=utf-8";
     // A reload must get the page with the current settings, never an old copy.
@@ -631,7 +702,7 @@ pub fn respond(
     );
     let (status, content_type, cache, body): (_, _, _, Cow<'static, [u8]>) =
         if page.site.is_page_path(path) {
-            let html = page.document(settings, history).into_bytes();
+            let html = page.document(settings, history, question).into_bytes();
             (StatusCode::OK, HTML, NO_STORE, Cow::Owned(html))
         } else if path.starts_with(assets::PREFIX) {
             match assets::find(path) {
@@ -716,6 +787,11 @@ pub fn parse_message(text: &str) -> Option<Message> {
                 "error" => Some(Message::PageError(clean_log_text(value))),
                 "link" => Some(Message::Link(value.to_owned())),
                 "wikilink" => Some(Message::WikiLink(value.to_owned())),
+                "association" => match value {
+                    "yes" => Some(Message::FileAssociation(true)),
+                    "no" => Some(Message::FileAssociation(false)),
+                    _ => None,
+                },
                 _ => None,
             }
         }
@@ -810,11 +886,13 @@ mod tests {
     #[test]
     fn root_gives_page_with_security_headers() {
         let settings = Settings::default();
-        let response = respond("/", &page(), &settings, &History::default());
+        let response = respond("/", &page(), &settings, &History::default(), false);
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.body().as_ref(),
-            page().document(&settings, &History::default()).as_bytes()
+            page()
+                .document(&settings, &History::default(), false)
+                .as_bytes()
         );
         let headers = response.headers();
         assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
@@ -834,6 +912,7 @@ mod tests {
             &page(),
             &Settings::default(),
             &History::default(),
+            false,
         );
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
@@ -872,7 +951,7 @@ mod tests {
     #[test]
     fn page_and_csp_follow_the_current_settings() {
         let blocked = images(RemoteImages::Block);
-        let response = respond("/", &page(), &blocked, &History::default());
+        let response = respond("/", &page(), &blocked, &History::default(), false);
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
             csp(RemoteImages::Block).as_str()
@@ -884,7 +963,13 @@ mod tests {
     #[test]
     fn other_paths_are_not_found_and_also_have_the_csp() {
         for path in ["/other.md", "/image.png", "", "/../secret"] {
-            let response = respond(path, &page(), &Settings::default(), &History::default());
+            let response = respond(
+                path,
+                &page(),
+                &Settings::default(),
+                &History::default(),
+                false,
+            );
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
             assert!(response.body().is_empty(), "{path}");
             assert_eq!(
@@ -1016,11 +1101,18 @@ mod tests {
             &page,
             &Settings::default(),
             &History::default(),
+            false,
         );
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
         assert_eq!(response.body().as_ref(), b"PNG data");
-        let page_response = respond("/note.md", &page, &Settings::default(), &History::default());
+        let page_response = respond(
+            "/note.md",
+            &page,
+            &Settings::default(),
+            &History::default(),
+            false,
+        );
         assert_eq!(
             page_response.headers()[header::CONTENT_TYPE],
             "text/html; charset=utf-8"
@@ -1036,6 +1128,7 @@ mod tests {
             &page,
             &Settings::default(),
             &History::default(),
+            false,
         );
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
@@ -1084,7 +1177,7 @@ mod tests {
         let (_dir, page) = page_in_vault();
         let mut history = History::new(Some(Path::new(r"D:\note.md")));
         history.set_scroll(77);
-        let response = respond("/note.md", &page, &Settings::default(), &history);
+        let response = respond("/note.md", &page, &Settings::default(), &history, false);
         let html = String::from_utf8(response.body().to_vec()).unwrap();
         assert!(html.contains("data-scroll=\"77\""), "{html}");
         assert!(html.contains("data-history=\"0\""), "{html}");
@@ -1153,6 +1246,39 @@ mod tests {
         assert_eq!(parse_message("colors:dark"), None);
         assert_eq!(parse_message("Close"), None);
         assert_eq!(parse_message(""), None);
+    }
+
+    #[test]
+    fn question_answers_are_parsed_exactly() {
+        assert_eq!(
+            parse_message("association:yes"),
+            Some(Message::FileAssociation(true))
+        );
+        assert_eq!(
+            parse_message("association:no"),
+            Some(Message::FileAssociation(false))
+        );
+        for other in [
+            "association:Yes",
+            "association:ask",
+            "association:",
+            "association",
+            "association:yes ",
+            "register",
+        ] {
+            assert_eq!(parse_message(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_page_shows_the_question_only_while_it_is_asked() {
+        let settings = Settings::default();
+        let asked = respond("/", &page(), &settings, &History::default(), true);
+        let html = String::from_utf8(asked.body().to_vec()).unwrap();
+        assert!(html.contains(crate::page::QUESTION_BAR), "{html}");
+        let answered = respond("/", &page(), &settings, &History::default(), false);
+        let html = String::from_utf8(answered.body().to_vec()).unwrap();
+        assert!(!html.contains("id=\"mdviewer-question\""), "{html}");
     }
 
     #[test]
@@ -1235,6 +1361,18 @@ mod tests {
         assert!(SCRIPT.contains(&format!("\"{}\"", crate::page::PANEL_BUTTON_ID)));
         assert!(SCRIPT.contains(&format!("\"{}\"", crate::page::PANEL_ID)));
         assert!(SCRIPT.contains(&format!("\"{}\"", crate::page::RESIZER_ID)));
+        // The ids of the question bar and its buttons.
+        for id in [
+            "mdviewer-question",
+            "mdviewer-question-yes",
+            "mdviewer-question-no",
+        ] {
+            assert!(
+                crate::page::QUESTION_BAR.contains(&format!("id=\"{id}\"")),
+                "{id}"
+            );
+            assert!(SCRIPT.contains(&format!("\"{id}\"")), "{id}");
+        }
         // The script uses the same limits for the width as the settings.
         for (name, value) in [
             ("PANEL_MIN", PanelWidth::MIN),

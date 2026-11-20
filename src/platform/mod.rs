@@ -21,6 +21,11 @@
 //! | `work_area` | The screen without the taskbar or dock, in physical pixels. | `SPI_GETWORKAREA` |
 //! | `config_base` | The base folder for settings (and Obsidian's `obsidian/obsidian.json`). | `%APPDATA%` |
 //! | `local_data_base` | The base folder for data that stays on this computer (log, web view cache). | `%LOCALAPPDATA%` |
+//! | `register_markdown_files` | Registers the program for Markdown files, for this user only (no administrator rights). Never sets the default program itself. | keys below `HKEY_CURRENT_USER\Software` |
+//! | `unregister_markdown_files` | Removes exactly that registration, also for a moved program. | the same keys and values |
+//! | `registered_program` | The program in the registration, or `None`. | the `open` command of `mdviewer.md` |
+//! | `choose_default_program` | Opens the system page where the user selects the default program. | `ms-settings:defaultapps` |
+//! | `show_message` | A message box, for the command line options (a release build has no console). | `MessageBoxW` |
 //! | `normal_form` | A resolved path (`fs::canonicalize`) in the form that users and other programs write. | removes `\\?\` |
 //! | `same_name` | Whether two file or folder names are the same name for the file system. | letter case is ignored |
 //!

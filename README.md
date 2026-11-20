@@ -87,6 +87,32 @@ a.md
 - Nothing is lost when you go back and then open a different link: the old branch
   stays in the tree. The tree keeps the last 200 visits.
 
+## Open Markdown files from File Explorer
+
+At the first start, mdviewer asks at the top of the page: "Open Markdown files (.md)
+from File Explorer with mdviewer?" You can read the document first; the question
+stays until you answer.
+
+- **Yes:** mdviewer registers itself for Markdown files and opens the Windows page for
+  default programs. There you select mdviewer for `.md` files (Windows lets only you
+  choose the default program). mdviewer is also in "Open with" for these files.
+- **No:** mdviewer does not ask again.
+
+mdviewer asks only one time. To change the decision later:
+
+```powershell
+mdviewer.exe --register      # register, then select mdviewer in the Windows settings
+mdviewer.exe --unregister    # remove the registration; mdviewer does not ask again
+```
+
+- The registration is only for your Windows user (`HKEY_CURRENT_USER`), so no
+  administrator rights are necessary.
+- If you move the mdviewer folder, or unpack a new version to another folder, mdviewer
+  updates its registration at the next start (only after "Yes").
+- **Before you delete the mdviewer folder, run `mdviewer.exe --unregister`.** Else
+  "Open with" keeps an entry for a program that does not exist.
+- Development builds (`cargo run`) do not ask and never change the registration.
+
 ## Files
 
 | What | Where |
@@ -95,6 +121,7 @@ a.md
 | Dialect choices | `%APPDATA%\mdviewer\dialects.ini`: one line for each folder, for example `D:\Notes = obsidian` (`auto`, `github` or `obsidian`). At most 1000 folders; the oldest choice goes first. |
 | Log | `%LOCALAPPDATA%\mdviewer\logs\mdviewer.log` (moved to `mdviewer.old.log` when it is larger than 1 MB) |
 | WebView2 data | `%LOCALAPPDATA%\mdviewer\WebView2` |
+| Registration for `.md` files (only after "Yes" or `--register`) | `HKEY_CURRENT_USER\Software\Classes` (`mdviewer.md`, `Applications\mdviewer.exe`, an `OpenWithProgids` value for each Markdown extension), `HKEY_CURRENT_USER\Software\mdviewer`, and a value in `HKEY_CURRENT_USER\Software\RegisteredApplications`. `--unregister` removes exactly these. |
 
 `settings.ini` is a text file that you can edit:
 
@@ -109,6 +136,9 @@ history_panel = hide
 history_panel_width = 260
 # window: normal or maximized (saved when the window closes)
 window = normal
+# file_association: ask, yes or no (whether mdviewer opens .md files from
+# File Explorer; "ask" shows the question one time)
+file_association = ask
 ```
 
 Only the state and the width of the history panel are saved, never the history itself.
@@ -137,6 +167,10 @@ A Markdown file can contain HTML, so mdviewer treats every file as untrusted:
   hidden characters cannot change how the address looks.
 - The history panel shows file paths only as text, never in HTML attributes, because
   CSS in a document could read attribute values and send them to a server.
+- mdviewer writes to the registry only after your "Yes" or `--register`, and only its
+  own keys. It never changes the default program itself, and never the registration of
+  another program. A document cannot answer the question: mdviewer accepts only the
+  first answer, and only while it shows the question.
 
 The details, with the reason for each rule, are in
 [docs/architecture.md](docs/architecture.md).
@@ -191,7 +225,6 @@ Node.js).
 - Embedded notes (`![[Note]]`) show as links, not as the note content.
 - Obsidian plugins (for example Dataview, Excalidraw, Canvas) and GeoJSON or STL blocks
   are not supported.
-- mdviewer is not yet registered as the program for `.md` files in File Explorer.
 - Windows only. The system code is in `src/platform/`, so that a port to macOS or Linux
   is possible later; `docs/architecture.md` ("Platforms") lists what a port must do.
 

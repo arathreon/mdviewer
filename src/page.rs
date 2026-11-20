@@ -169,13 +169,15 @@ impl Page {
     }
 
     /// The full HTML document of the page, with the buttons and the panel for `history`.
-    pub fn document(&self, settings: &Settings, history: &History) -> String {
+    /// `question`: the page shows the question bar (see [`QUESTION_BAR`]).
+    pub fn document(&self, settings: &Settings, history: &History, question: bool) -> String {
         document(
             &self.title,
             &self.body,
             settings,
             history,
             self.dialect.as_ref(),
+            question,
         )
     }
 }
@@ -217,12 +219,15 @@ fn file_name_of(path: &Path) -> String {
 /// attributes of a second `<html>` tag (from the document) that are already set.
 /// `data-scroll` is the scroll position of the history entry (for "Back"). The `style`
 /// attribute gives the CSS the width of the history panel (`--panel-width`).
+///
+/// With `question`, the page also shows the question bar above the document.
 pub fn document(
     title: &str,
     body: &str,
     settings: &Settings,
     history: &History,
     dialect: Option<&Selection>,
+    question: bool,
 ) -> String {
     format!(
         "<!DOCTYPE html>\n\
@@ -235,7 +240,7 @@ pub fn document(
          <script type=\"module\" src=\"{}{}\"></script>\n\
          </head>\n\
          <body>\n\
-         {}{}{}{}\
+         {}{}{}{}{}\
          <article class=\"markdown-body\">\n{body}</article>\n\
          </body>\n\
          </html>\n",
@@ -249,9 +254,22 @@ pub fn document(
         navigation(settings, history),
         history_panel(history),
         resizer(settings),
-        toolbar(settings, dialect)
+        toolbar(settings, dialect),
+        if question { QUESTION_BAR } else { "" }
     )
 }
+
+/// The question bar: whether mdviewer should open Markdown files from File Explorer
+/// (see `file_association.rs`). The page script sends the answer, and the viewer accepts
+/// it only while it shows the question. The text is fixed: no document text is in it.
+pub const QUESTION_BAR: &str = "<div id=\"mdviewer-question\" class=\"mdviewer-question\" \
+     role=\"region\" aria-label=\"Open Markdown files with mdviewer\">\n\
+     <span>Open Markdown files (.md) from File Explorer with mdviewer?</span>\n\
+     <button type=\"button\" id=\"mdviewer-question-yes\" \
+     title=\"Register mdviewer, then select it in the Windows settings\">Yes</button>\n\
+     <button type=\"button\" id=\"mdviewer-question-no\" \
+     title=\"mdviewer does not ask again\">No</button>\n\
+     </div>\n";
 
 /// The line at the right side of the history panel. The user drags it to change the
 /// width of the panel, or uses the arrow keys when it has the keyboard focus. A
@@ -501,6 +519,7 @@ mod tests {
             &Settings::default(),
             &History::default(),
             None,
+            false,
         );
         assert!(html.starts_with("<!DOCTYPE html>\n"), "{html}");
         assert!(html.contains("<title>a &lt; b</title>"), "{html}");
@@ -521,10 +540,53 @@ mod tests {
     }
 
     #[test]
+    fn the_question_bar_shows_only_when_asked_and_before_the_document() {
+        // The document has elements with the same ids; the viewer's elements come first.
+        let body = "<button id=\"mdviewer-question-yes\">fake</button>";
+        let without = document(
+            "t",
+            body,
+            &Settings::default(),
+            &History::default(),
+            None,
+            false,
+        );
+        assert!(
+            !without.contains("class=\"mdviewer-question\""),
+            "{without}"
+        );
+
+        let html = document(
+            "t",
+            body,
+            &Settings::default(),
+            &History::default(),
+            None,
+            true,
+        );
+        let toolbar = html.find("class=\"mdviewer-toolbar\"").unwrap();
+        let bar = html.find("class=\"mdviewer-question\"").unwrap();
+        let yes = html.find("id=\"mdviewer-question-yes\"").unwrap();
+        let article = html.find("<article").unwrap();
+        assert!(toolbar < bar && bar < yes && yes < article, "{html}");
+        assert!(html.contains("id=\"mdviewer-question-no\""), "{html}");
+        // Only one bar, with fixed text.
+        assert_eq!(html.matches("class=\"mdviewer-question\"").count(), 1);
+        assert!(QUESTION_BAR.contains("Open Markdown files (.md) from File Explorer"));
+    }
+
+    #[test]
     fn toolbar_comes_before_the_content() {
         let body = "<button id=\"mdviewer-open\"></button>\
                     <select id=\"mdviewer-theme\"></select><select id=\"mdviewer-images\"></select>";
-        let html = document("t", body, &Settings::default(), &History::default(), None);
+        let html = document(
+            "t",
+            body,
+            &Settings::default(),
+            &History::default(),
+            None,
+            false,
+        );
         let toolbar = html.find("class=\"mdviewer-toolbar\"").unwrap();
         let article = html.find("<article").unwrap();
         assert!(toolbar < article, "{html}");
@@ -559,17 +621,17 @@ mod tests {
         );
         let settings = Settings::default();
 
-        let html = document("t", "", &settings, &History::default(), None);
+        let html = document("t", "", &settings, &History::default(), None, false);
         assert!(html.contains(&format!("{back} disabled>")), "{html}");
         assert!(html.contains(&format!("{forward} disabled>")), "{html}");
 
         let mut history = history_of(&[r"D:\a.md", r"D:\b.md"]);
-        let html = document("t", "", &settings, &history, None);
+        let html = document("t", "", &settings, &history, None, false);
         assert!(html.contains(&format!("{back}>")), "{html}");
         assert!(html.contains(&format!("{forward} disabled>")), "{html}");
 
         history.back();
-        let html = document("t", "", &settings, &history, None);
+        let html = document("t", "", &settings, &history, None, false);
         assert!(html.contains(&format!("{back} disabled>")), "{html}");
         assert!(html.contains(&format!("{forward}>")), "{html}");
     }
@@ -578,7 +640,7 @@ mod tests {
     fn panel_shows_the_tree_and_marks_the_current_node() {
         let mut history = history_of(&[r"D:\Notes\a.md", r"D:\Notes\Sub\<b>.md"]);
         history.back();
-        let html = document("t", "", &Settings::default(), &history, None);
+        let html = document("t", "", &Settings::default(), &history, None, false);
         // In the order of the visits; data-history is the node id.
         let first = "<li data-depth=\"0\"><button type=\"button\" data-history=\"0\" aria-current=\"page\">\
                      <span class=\"mdviewer-history-name\">a.md</span>\
@@ -598,7 +660,7 @@ mod tests {
         history.back();
         history.follow_link(Path::new(r"D:\c.md"), false);
         history.follow_link(Path::new(r"D:\b.md"), false);
-        let html = document("t", "", &Settings::default(), &history, None);
+        let html = document("t", "", &Settings::default(), &history, None, false);
         assert!(
             html.contains(
                 "<li data-depth=\"2\" class=\"mdviewer-history-repeated\">\
@@ -610,7 +672,14 @@ mod tests {
 
         let names: Vec<String> = (0..12).map(|i| format!(r"D:\n{i}.md")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let html = document("t", "", &Settings::default(), &history_of(&names), None);
+        let html = document(
+            "t",
+            "",
+            &Settings::default(),
+            &history_of(&names),
+            None,
+            false,
+        );
         assert!(html.contains("<li data-depth=\"8\">"), "{html}");
         assert!(!html.contains("<li data-depth=\"9\">"), "{html}");
         // The style sheet has a rule for each level.
@@ -624,7 +693,7 @@ mod tests {
     fn panel_has_no_paths_in_attributes() {
         // CSS in a document can test attribute values, but not text (see `history_panel`).
         let history = history_of(&[r"C:\Users\secret\Notes\a.md"]);
-        let html = document("t", "", &Settings::default(), &history, None);
+        let html = document("t", "", &Settings::default(), &history, None, false);
         let panel = &html[html.find("<nav id=").unwrap()..html.find("</nav>").unwrap()];
         for tag in panel.split('<').skip(1) {
             let attributes = tag.split_once('>').map_or(tag, |(inside, _)| inside);
@@ -638,7 +707,14 @@ mod tests {
 
     #[test]
     fn panel_without_files_says_so() {
-        let html = document("t", "", &Settings::default(), &History::default(), None);
+        let html = document(
+            "t",
+            "",
+            &Settings::default(),
+            &History::default(),
+            None,
+            false,
+        );
         assert!(
             html.contains("<p class=\"mdviewer-history-empty\">No files yet.</p>"),
             "{html}"
@@ -654,7 +730,7 @@ mod tests {
                 history_panel,
                 ..Settings::default()
             };
-            let html = document("t", "", &settings, &history, None);
+            let html = document("t", "", &settings, &history, None, false);
             let tag = format!(
                 "<html data-theme=\"auto\" data-panel=\"{}\" data-scroll=\"321\" \
                  style=\"--panel-width: 260px\">",
@@ -669,7 +745,14 @@ mod tests {
             );
         }
         // Without a file, the page starts at the top.
-        let html = document("t", "", &Settings::default(), &History::default(), None);
+        let html = document(
+            "t",
+            "",
+            &Settings::default(),
+            &History::default(),
+            None,
+            false,
+        );
         assert!(html.contains("data-scroll=\"0\" "), "{html}");
     }
 
@@ -679,7 +762,7 @@ mod tests {
             history_panel_width: PanelWidth::new(345),
             ..Settings::default()
         };
-        let html = document("t", "", &settings, &History::default(), None);
+        let html = document("t", "", &settings, &History::default(), None, false);
         assert!(html.contains(" style=\"--panel-width: 345px\">"), "{html}");
         let resizer = format!(
             "<div id=\"{RESIZER_ID}\" class=\"mdviewer-resizer\" role=\"separator\" \
@@ -709,7 +792,14 @@ mod tests {
 
     #[test]
     fn toolbar_has_open_button_with_shortcut_hint() {
-        let html = document("t", "", &Settings::default(), &History::default(), None);
+        let html = document(
+            "t",
+            "",
+            &Settings::default(),
+            &History::default(),
+            None,
+            false,
+        );
         let button = format!(
             "<button type=\"button\" id=\"{OPEN_BUTTON_ID}\" title=\"Open a Markdown file (Ctrl+O)\">Open…</button>"
         );
@@ -719,7 +809,14 @@ mod tests {
     #[test]
     fn html_element_has_the_theme_for_the_css() {
         for &theme in ThemeChoice::ALL {
-            let html = document("t", "", &with_theme(theme), &History::default(), None);
+            let html = document(
+                "t",
+                "",
+                &with_theme(theme),
+                &History::default(),
+                None,
+                false,
+            );
             let tag = format!("<html data-theme=\"{}\" data-panel=", theme.id());
             assert!(html.contains(&tag), "{html}");
             let rule = format!(":root[data-theme=\"{}\"]", theme.id());
@@ -739,7 +836,7 @@ mod tests {
                     remote_images,
                     ..Settings::default()
                 };
-                let html = document("t", "", &settings, &History::default(), None);
+                let html = document("t", "", &settings, &History::default(), None, false);
                 assert_eq!(html.matches(" selected").count(), 2, "{html}");
                 for id in [theme.id(), remote_images.id()] {
                     let option = format!("<option value=\"{id}\" selected>");
@@ -751,7 +848,14 @@ mod tests {
 
     #[test]
     fn toolbar_options_have_readable_names() {
-        let html = document("t", "", &Settings::default(), &History::default(), None);
+        let html = document(
+            "t",
+            "",
+            &Settings::default(),
+            &History::default(),
+            None,
+            false,
+        );
         assert!(html.contains(">Theme: Dark</option>"), "{html}");
         assert!(html.contains(">Remote images: Block</option>"), "{html}");
     }
@@ -787,7 +891,7 @@ mod tests {
             page.body
         );
         assert!(page.body.contains('🚀'), "{}", page.body);
-        let html = page.document(&Settings::default(), &History::default());
+        let html = page.document(&Settings::default(), &History::default(), false);
         assert!(
             html.contains("<title>MDViewer - README.md</title>"),
             "{html}"
@@ -910,7 +1014,7 @@ mod tests {
         std::fs::write(&path, "a ==marked== word\n").unwrap();
         let page = page_in(&dir, &path, &FolderChoices::default());
         assert!(page.body.contains("<mark>marked</mark>"), "{}", page.body);
-        let html = page.document(&Settings::default(), &History::default());
+        let html = page.document(&Settings::default(), &History::default(), false);
         assert_eq!(
             dialect_options(&html),
             [
@@ -940,7 +1044,7 @@ mod tests {
         // GitHub has no highlight syntax: the text stays as it is.
         assert!(!page.body.contains("<mark>"), "{}", page.body);
         assert!(page.body.contains("==marked=="), "{}", page.body);
-        let html = page.document(&Settings::default(), &History::default());
+        let html = page.document(&Settings::default(), &History::default(), false);
         let selected: Vec<_> = dialect_options(&html)
             .into_iter()
             .filter(|(_, _, selected)| *selected)
@@ -959,7 +1063,7 @@ mod tests {
     #[test]
     fn message_pages_have_no_dialect_selector() {
         let page = Page::message("T", "Heading", "text");
-        let html = page.document(&Settings::default(), &History::default());
+        let html = page.document(&Settings::default(), &History::default(), false);
         assert!(!html.contains(DIALECT_SELECT_ID), "{html}");
         // The other selectors are still there.
         assert!(html.contains(THEME_SELECT_ID), "{html}");

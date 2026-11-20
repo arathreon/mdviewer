@@ -150,6 +150,46 @@ impl WindowState {
     }
 }
 
+/// Whether mdviewer opens Markdown files from File Explorer (the "file association").
+///
+/// mdviewer asks one time, with a bar at the top of the page (only in release builds,
+/// see `file_association.rs`). The answer is saved here, and then mdviewer never asks
+/// again; `mdviewer --register` and `--unregister` change it later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileAssociation {
+    /// Not asked yet: the page shows the question.
+    #[default]
+    Ask,
+    /// The user said yes: mdviewer is registered for `.md` files.
+    Yes,
+    /// The user said no: mdviewer does not ask again.
+    No,
+}
+
+impl Choice for FileAssociation {
+    const ALL: &'static [Self] = &[
+        FileAssociation::Ask,
+        FileAssociation::Yes,
+        FileAssociation::No,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            FileAssociation::Ask => "ask",
+            FileAssociation::Yes => "yes",
+            FileAssociation::No => "no",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            FileAssociation::Ask => "Ask",
+            FileAssociation::Yes => "Yes",
+            FileAssociation::No => "No",
+        }
+    }
+}
+
 /// The width of the history panel in CSS pixels. The value is always between
 /// [`MIN`](Self::MIN) and [`MAX`](Self::MAX), also when the settings file has another
 /// number.
@@ -200,6 +240,8 @@ pub struct Settings {
     pub history_panel_width: PanelWidth,
     /// Whether the window opens maximized (saved when the window closes).
     pub window: WindowState,
+    /// Whether mdviewer opens Markdown files from File Explorer (asked one time).
+    pub file_association: FileAssociation,
 }
 
 impl Settings {
@@ -236,6 +278,7 @@ impl Settings {
                     None => log::warn!("settings: unknown value {value:?} for {key:?} ignored"),
                 },
                 "window" => set(&mut settings.window, key, value),
+                "file_association" => set(&mut settings.file_association, key, value),
                 _ => log::warn!("settings: unknown key {key:?} ignored"),
             }
         }
@@ -255,12 +298,16 @@ impl Settings {
              # history_panel_width: the width of the history panel in pixels (160 to 800)\n\
              history_panel_width = {}\n\
              # window: normal or maximized (saved when the window closes)\n\
-             window = {}\n",
+             window = {}\n\
+             # file_association: ask, yes or no (whether mdviewer opens .md files from\n\
+             # File Explorer; \"ask\" shows the question one time)\n\
+             file_association = {}\n",
             self.theme.id(),
             self.remote_images.id(),
             self.history_panel.id(),
             self.history_panel_width.pixels(),
-            self.window.id()
+            self.window.id(),
+            self.file_association.id()
         )
     }
 
@@ -302,6 +349,7 @@ mod tests {
         ids_go_both_ways::<RemoteImages>();
         ids_go_both_ways::<HistoryPanel>();
         ids_go_both_ways::<WindowState>();
+        ids_go_both_ways::<FileAssociation>();
         assert_eq!(ThemeChoice::from_id("Dark"), None);
         assert_eq!(RemoteImages::from_id("BLOCK"), None);
     }
@@ -314,12 +362,13 @@ mod tests {
         assert_eq!(settings.history_panel, HistoryPanel::Hide);
         assert_eq!(settings.history_panel_width.pixels(), 260);
         assert_eq!(settings.window, WindowState::Normal);
+        assert_eq!(settings.file_association, FileAssociation::Ask);
     }
 
     #[test]
     fn parse_reads_values_with_spaces_and_comments() {
         let text = "# comment\n\n  theme =  dark  \nremote_images=block\nhistory_panel = show\n\
-                    history_panel_width = 333\nwindow = maximized\n";
+                    history_panel_width = 333\nwindow = maximized\nfile_association = no\n";
         assert_eq!(
             Settings::parse(text),
             Settings {
@@ -328,6 +377,7 @@ mod tests {
                 history_panel: HistoryPanel::Show,
                 history_panel_width: PanelWidth::new(333),
                 window: WindowState::Maximized,
+                file_association: FileAssociation::No,
             }
         );
     }
@@ -336,7 +386,7 @@ mod tests {
     fn parse_ignores_bad_lines_and_unknown_values() {
         let text = "theme = purple\nremote_images = maybe\nhistory_panel = 1\nno equals sign\ncolor = red\n\
                     history_panel_width = wide\nhistory_panel_width = -5\nhistory_panel_width = 2.5\n\
-                    window = Maximized\nwindow = full\n";
+                    window = Maximized\nwindow = full\nfile_association = YES\nfile_association = maybe\n";
         assert_eq!(Settings::parse(text), Settings::default());
     }
 
@@ -379,14 +429,17 @@ mod tests {
         for &theme in ThemeChoice::ALL {
             for &remote_images in RemoteImages::ALL {
                 for &history_panel in HistoryPanel::ALL {
-                    let settings = Settings {
-                        theme,
-                        remote_images,
-                        history_panel,
-                        history_panel_width: PanelWidth::new(420),
-                        window: WindowState::Maximized,
-                    };
-                    assert_eq!(Settings::parse(&settings.to_text()), settings);
+                    for &file_association in FileAssociation::ALL {
+                        let settings = Settings {
+                            theme,
+                            remote_images,
+                            history_panel,
+                            history_panel_width: PanelWidth::new(420),
+                            window: WindowState::Maximized,
+                            file_association,
+                        };
+                        assert_eq!(Settings::parse(&settings.to_text()), settings);
+                    }
                 }
             }
         }
@@ -402,6 +455,7 @@ mod tests {
             history_panel: HistoryPanel::Show,
             history_panel_width: PanelWidth::new(500),
             window: WindowState::Maximized,
+            file_association: FileAssociation::Yes,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

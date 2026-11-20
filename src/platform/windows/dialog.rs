@@ -1,4 +1,4 @@
-//! The Windows "Open" dialog (`IFileOpenDialog`).
+//! The Windows "Open" dialog (`IFileOpenDialog`), and a simple message box.
 //!
 //! The dialog is native, not an HTML `<input type="file">`: the page would get only the
 //! file content, but the viewer needs the path (dialect detection, relative images).
@@ -13,6 +13,9 @@ use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FileOpenDialog, IFileOpenDialog, IShellItem,
     SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MessageBoxW,
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR};
 
@@ -68,6 +71,26 @@ pub fn pick_markdown_file(
         let path = name.to_hstring().to_os_string();
         CoTaskMemFree(Some(name.0 as _));
         Ok(Some(PathBuf::from(path)))
+    }
+}
+
+/// Shows a message box with an "OK" button, and waits until the user closes it. For the
+/// command line options (`--register`): a release build has no console, so the user
+/// would not see printed text. `error` shows the error icon, else the information icon.
+pub fn show_message(title: &str, text: &str, error: bool) {
+    let icon = if error {
+        MB_ICONERROR
+    } else {
+        MB_ICONINFORMATION
+    };
+    // SAFETY: both strings live until the call returns; no owner window is necessary.
+    unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from(title),
+            MB_OK | icon,
+        );
     }
 }
 

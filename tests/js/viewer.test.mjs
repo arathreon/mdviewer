@@ -28,6 +28,9 @@ function load({
   scroll = "0",
   panelWidth = "260px",
   resizer = null,
+  question = null,
+  yesButton = null,
+  noButton = null,
   innerWidth = 1100,
 } = {}) {
   const listeners = new Map();
@@ -79,6 +82,9 @@ function load({
         "mdviewer-panel-button": panelButton,
         "mdviewer-history": panel,
         "mdviewer-resizer": resizer,
+        "mdviewer-question": question,
+        "mdviewer-question-yes": yesButton,
+        "mdviewer-question-no": noButton,
       };
       return elements[id] ?? null;
     },
@@ -175,6 +181,10 @@ function element({ classes = [], dataset = {}, parent = null, attributes = {} } 
     blurred: false,
     blur() {
       self.blurred = true;
+    },
+    removed: false,
+    remove() {
+      self.removed = true;
     },
   };
   return self;
@@ -340,6 +350,43 @@ test("a click on the open button sends open", () => {
   page.fire("click", { target: button });
   assert.deepEqual(page.sent, ["open"]);
   assert.equal(button.blurred, true);
+});
+
+/// A page with the question bar and its two buttons.
+function questionPage() {
+  const question = element();
+  const yesButton = element();
+  const noButton = element();
+  const page = load({ question, yesButton, noButton });
+  return { page, question, yesButton, noButton };
+}
+
+test("the question bar sends the answer and goes away", () => {
+  for (const [button, message] of [
+    ["yesButton", "association:yes"],
+    ["noButton", "association:no"],
+  ]) {
+    const parts = questionPage();
+    parts.page.fire("click", { target: parts[button] });
+    assert.deepEqual(parts.page.sent, [message]);
+    assert.equal(parts.question.removed, true);
+  }
+});
+
+test("a click outside the question buttons sends no answer", () => {
+  const { page, question } = questionPage();
+  page.fire("click", clickInside(null));
+  page.fire("click", { target: question });
+  assert.deepEqual(page.sent, []);
+  assert.equal(question.removed, false);
+});
+
+test("a page without the question bar has no answer buttons", () => {
+  // The document can have its own elements; only the viewer's ids count, and a page
+  // without the question has none of them.
+  const page = load();
+  page.fire("click", { target: element({ attributes: { id: "mdviewer-question-yes" } }) });
+  assert.deepEqual(page.sent, []);
 });
 
 test("a click elsewhere does not send open", () => {
