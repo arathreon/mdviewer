@@ -13,7 +13,11 @@
 //! | Item | What it does | Windows |
 //! |---|---|---|
 //! | `ORIGIN` | The origin of the page (`<scheme>://<host>`) for the `mdviewer` protocol. | `https://mdviewer.localhost` |
-//! | `configure_webview` | Engine options, and the options that make the page use `ORIGIN`. | WebView2 browser arguments |
+//! | `configure_webview` | Engine options, and the options that make the page use `ORIGIN`. Also the theme of the browser parts (see `set_browser_theme`). | WebView2 browser arguments |
+//! | `set_browser_theme` | Gives the theme choice to the parts that the engine draws itself (find bar, scroll bars, dropdown lists). | `PreferredColorScheme` |
+//! | `close_find_bar` | Closes the find bar of the engine (Ctrl+F). Nothing happens if it is not open. | `ICoreWebView2Find::Stop` |
+//! | `watch_find_keys` | Calls a function when the user presses a key that opens the find bar (Ctrl+F, F3), also when the engine handles the key before the page. | `AcceleratorKeyPressed` |
+//! | `watch_find_bar` | Calls a function with a `FindBarChange` when the find bar of the engine opens or closes, also when the user closes it inside the find bar. | `SetWinEventHook` on the WebView2 process |
 //! | `install_request_filter` | Sends each request of the web view through `network::block_reason`. Must fail if it cannot (fail closed). | `WebResourceRequested` |
 //! | `pick_markdown_file` | The native "Open" dialog. `Ok(None)` when the user cancels. | `IFileOpenDialog` |
 //! | `open_external` | Opens an `http`, `https` or `mailto` address in the default program. Checks the scheme again. | `ShellExecuteW` |
@@ -21,6 +25,11 @@
 //! | `work_area` | The screen without the taskbar or dock, in physical pixels. | `SPI_GETWORKAREA` |
 //! | `config_base` | The base folder for settings (and Obsidian's `obsidian/obsidian.json`). | `%APPDATA%` |
 //! | `local_data_base` | The base folder for data that stays on this computer (log, web view cache). | `%LOCALAPPDATA%` |
+//! | `register_markdown_files` | Registers the program for Markdown files, for this user only (no administrator rights). Never sets the default program itself. | keys below `HKEY_CURRENT_USER\Software` |
+//! | `unregister_markdown_files` | Removes exactly that registration, also for a moved program. | the same keys and values |
+//! | `registered_program` | The program in the registration, or `None`. | the `open` command of `mdviewer.md` |
+//! | `choose_default_program` | Opens the system page where the user selects the default program. | `ms-settings:defaultapps` |
+//! | `show_message` | A message box, for the command line options (a release build has no console). | `MessageBoxW` |
 //! | `normal_form` | A resolved path (`fs::canonicalize`) in the form that users and other programs write. | removes `\\?\` |
 //! | `same_name` | Whether two file or folder names are the same name for the file system. | letter case is ignored |
 //!

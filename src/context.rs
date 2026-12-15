@@ -165,7 +165,7 @@ impl Context {
 
 /// Makes text from file bytes: invalid UTF-8 becomes replacement characters, and a
 /// byte order mark at the start is removed.
-fn decode(bytes: &[u8]) -> String {
+pub(crate) fn decode(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
     match text.strip_prefix('\u{feff}') {
         Some(without_bom) => without_bom.to_owned(),

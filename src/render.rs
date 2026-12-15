@@ -1,9 +1,10 @@
 //! Markdown to HTML: parse, let the features change the document, write HTML.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use comrak::{Arena, Options, format_html, parse_document};
 
+use crate::embed::Embeds;
 use crate::feature::Feature;
 use crate::site::Site;
 
@@ -16,6 +17,11 @@ pub struct RenderEnv<'a> {
     pub vault: Option<&'a Path>,
     /// The address space of the page, for the URLs of local files.
     pub site: Option<&'a Site>,
+    /// The embed state of the page (see `embed.rs`). `None`: note embeds stay links.
+    pub embeds: Option<&'a Embeds<'a>>,
+    /// The notes above `document` when it is an embedded note: the page first, then each
+    /// embedding note. Empty for the page itself. Stops embed loops.
+    pub parents: &'a [PathBuf],
 }
 
 /// Makes the `comrak` options for a list of features.

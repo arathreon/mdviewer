@@ -195,9 +195,9 @@ impl Feature for GithubQuirks {
     }
 }
 
-/// Obsidian wiki links: `[[Note]]`, `[[Note|alias]]`, `[[Note#Heading]]` and image
-/// embeds (`![[image.png]]`), resolved in the vault (see `wiki.rs`). Note embeds
-/// (`![[Note]]`) show as links for now.
+/// Obsidian wiki links: `[[Note]]`, `[[Note|alias]]`, `[[Note#Heading]]`, image embeds
+/// (`![[image.png]]`) and note embeds (`![[Note]]`, a box with the content, see
+/// `embed.rs`), resolved in the vault (see `wiki.rs`).
 pub struct WikiLinks;
 impl Feature for WikiLinks {
     fn id(&self) -> &'static str {

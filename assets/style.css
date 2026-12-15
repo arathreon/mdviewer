@@ -452,6 +452,44 @@ tr:nth-child(2n) {
   margin-bottom: 0;
 }
 
+/* Embedded notes (![[Note]], see src/embed.rs): a line at the left side, as in
+   Obsidian, and the note name at the top as a link that opens the note. */
+.mdviewer-embed {
+  margin: 0 0 16px;
+  padding: 2px 0 2px 16px;
+  border-left: 3px solid var(--border);
+}
+
+.mdviewer-embed-title {
+  margin-bottom: 8px;
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+.mdviewer-embed-title a {
+  color: var(--fg-muted);
+}
+
+.mdviewer-embed-title a:hover,
+.mdviewer-embed-title a:focus-visible {
+  color: var(--link);
+}
+
+.mdviewer-embed-body > :first-child {
+  margin-top: 0;
+}
+
+.mdviewer-embed-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* A note that is not shown (loop, limit, missing heading): the reason, muted. */
+.mdviewer-embed-reason {
+  margin: 0;
+  color: var(--fg-muted);
+  font-style: italic;
+}
+
 .callout:is([data-callout-fold="collapsed"], [data-callout-fold="expanded"]) > .callout-title {
   cursor: pointer;
   user-select: none;
@@ -860,6 +898,44 @@ a[data-wikilink] {
 }
 
 /* Short messages from the viewer, for example "Note not found" */
+
+/* The question bar ("Open Markdown files with mdviewer?"), above the document. It is in
+   the page flow, below the fixed buttons at the top, so it never covers the text. */
+
+.mdviewer-question {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  max-width: 900px;
+  margin: 44px auto 0;
+  padding: 8px 16px;
+  font-size: 14px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.mdviewer-question span {
+  flex: 1 1 260px;
+}
+
+.mdviewer-question button {
+  padding: 3px 14px;
+  color: var(--fg);
+  font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+@media (max-width: 939px) {
+  .mdviewer-question {
+    margin: 44px 16px 0;
+  }
+}
 
 .mdviewer-notice {
   position: fixed;

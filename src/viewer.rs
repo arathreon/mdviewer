@@ -20,6 +20,7 @@
 use std::borrow::Cow;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -39,9 +40,10 @@ use crate::history::History;
 use crate::links::{self, LinkAction};
 use crate::page::{Page, first_markdown_file};
 use crate::settings::{
-    Choice, HistoryPanel, PanelWidth, RemoteImages, Settings, ThemeChoice, WindowState,
+    Choice, FileAssociation, HistoryPanel, PanelWidth, RemoteImages, Settings, ThemeChoice,
+    WindowState,
 };
-use crate::{assets, paths, platform, site, wiki};
+use crate::{assets, embed, file_association, paths, platform, site, wiki};
 
 /// The name of the custom protocol.
 pub(crate) const PROTOCOL: &str = "mdviewer";
@@ -86,8 +88,19 @@ const FALLBACK_SIZE: LogicalSize<f64> = LogicalSize::new(1000.0, 800.0);
 pub enum Message {
     /// The page is shown.
     Ready,
-    /// The user wants to close the window (Escape).
-    Close,
+    /// The user pressed Escape in the page. It closes the find bar or the window (see
+    /// [`FindBar`]).
+    Escape,
+    /// The find bar of WebView2 opened, or the user pressed a key that opens it (Ctrl+F,
+    /// F3). Not a page message: it comes from `platform::watch_find_keys` (the page does
+    /// not always get these keys) and from `platform::watch_find_bar`.
+    Find,
+    /// The find bar of WebView2 closed (from `platform::watch_find_bar`). With
+    /// `user_in_app`, the page gets the keyboard focus back.
+    FindBarClosed {
+        /// The user is still in mdviewer (see `platform::FindBarChange`).
+        user_in_app: bool,
+    },
     /// The user selected a theme.
     Theme(ThemeChoice),
     /// The user selected whether remote images load.
@@ -118,6 +131,9 @@ pub enum Message {
     PanelWidth(PanelWidth),
     /// The user chose a dialect in the "Dialect" selector, for the folder of the current file.
     Dialect(DialectChoice),
+    /// The user answered the question bar: `true` for "Yes" (register mdviewer for
+    /// Markdown files), `false` for "No". Accepted only while the bar shows.
+    FileAssociation(bool),
 }
 
 /// What the viewer reads at the start and saves when the user changes it.
@@ -131,6 +147,9 @@ pub struct Saved {
     pub dialects: FolderChoices,
     /// Where `dialects` is saved (`None`: not saved).
     pub dialects_path: Option<PathBuf>,
+    /// Whether the page asks if mdviewer should open Markdown files (see
+    /// `file_association::should_ask`).
+    pub ask_file_association: bool,
 }
 
 /// Opens the window, shows the page and waits until the user closes the window.
@@ -142,10 +161,18 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
         settings_path,
         mut dialects,
         dialects_path,
+        ask_file_association,
     } = saved;
+    // Whether the page shows the question bar. The page handler reads it for each page,
+    // and the event loop clears it at the first answer, so that later pages do not show
+    // the bar and a second answer is ignored.
+    let question = Arc::new(AtomicBool::new(ask_file_association));
+    let shown_question = Arc::clone(&question);
     // The page builder, the request filter and the event loop all read the settings.
     let settings = Arc::new(Mutex::new(settings));
     let initial = lock(&settings).clone();
+    // The embed limits are read from settings.ini at the start; no control changes them.
+    let embeds = embed::Limits::of(&initial);
     let title = page.title.clone();
     let first_url = page.site.page_url();
     // The page shows the back and forward buttons and the history panel, so the page
@@ -187,8 +214,10 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
     let navigation_page = Arc::clone(&page);
     let shown_history = Arc::clone(&history);
 
-    let builder =
-        platform::configure_webview(WebViewBuilder::new_with_web_context(&mut web_context));
+    let builder = platform::configure_webview(
+        WebViewBuilder::new_with_web_context(&mut web_context),
+        initial.theme,
+    );
     let webview = builder
         .with_incognito(true)
         .with_background_color(background_color(window.theme()))
@@ -199,6 +228,7 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                 &lock(&shown_page),
                 &lock(&page_settings),
                 &lock(&shown_history),
+                shown_question.load(Ordering::SeqCst),
             )
         })
         .with_initialization_script(SCRIPT)
@@ -256,10 +286,40 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
     // Without the filter, documents could send requests into the local network.
     // Thus, an error here stops the viewer (fail closed).
     platform::install_request_filter(&webview, Arc::clone(&settings))?;
+    // Ctrl+F opens the find bar of WebView2. The viewer must know it, so that Escape
+    // closes the find bar and not the window (see `FindBar`). Without it, mdviewer works,
+    // but Escape closes the window.
+    let find_proxy = event_loop.create_proxy();
+    let on_find = Box::new(move || {
+        // An error only means that the event loop has ended.
+        let _ = find_proxy.send_event(Message::Find);
+    });
+    if let Err(error) = platform::watch_find_keys(&webview, on_find) {
+        log::warn!("cannot watch the find keys: {error}");
+    }
+    // The find bar window itself: it also tells when the user closes the find bar inside
+    // it (Escape, X). Without it, the find keys still work, but then the first Escape in
+    // the page after such a close does nothing, and the keyboard stays with the hidden
+    // find bar until a click.
+    let bar_proxy = event_loop.create_proxy();
+    let on_bar = Box::new(move |change| {
+        let message = match change {
+            platform::FindBarChange::Opened => Message::Find,
+            platform::FindBarChange::Closed { user_in_app } => {
+                Message::FindBarClosed { user_in_app }
+            }
+        };
+        // An error only means that the event loop has ended.
+        let _ = bar_proxy.send_event(message);
+    });
+    if let Err(error) = platform::watch_find_bar(&webview, &window, on_bar) {
+        log::warn!("cannot watch the find bar: {error}");
+    }
 
     log::debug!("window created {:.0?} after start", started.elapsed());
 
     let mut first_page = true;
+    let mut find_bar = FindBar::default();
     let exit_code = event_loop.run_return(|event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -277,8 +337,12 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                 }
             }
             Event::UserEvent(Message::Theme(theme)) => {
-                // The page script has already changed the page. Only the title bar is left.
+                // The page script has already changed the page. The title bar and the
+                // parts that the browser draws itself (the find bar) are left.
                 window.set_theme(window_theme(theme));
+                if let Err(error) = platform::set_browser_theme(&webview, theme) {
+                    log::warn!("cannot give the theme to the find bar: {error}");
+                }
                 let mut current = lock(&settings);
                 current.theme = theme;
                 save(&current, settings_path.as_deref());
@@ -303,14 +367,14 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                     .map(Path::to_path_buf);
                 match platform::pick_markdown_file(&window, folder.as_deref()) {
                     Ok(Some(path)) => {
-                        start_again(&path, &history, &window, &webview, &page, &dialects)
+                        start_again(&path, &history, &window, &webview, &page, &dialects, embeds)
                     }
                     Ok(None) => log::debug!("open dialog cancelled"),
                     Err(error) => log::error!("cannot show the open dialog: {error}"),
                 }
             }
             Event::UserEvent(Message::OpenPath(path)) => {
-                start_again(&path, &history, &window, &webview, &page, &dialects);
+                start_again(&path, &history, &window, &webview, &page, &dialects, embeds);
             }
             Event::UserEvent(Message::Link(address)) => {
                 let action = links::classify(&address, &lock(&page).site);
@@ -326,6 +390,7 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                         &webview,
                         &page,
                         &dialects,
+                        embeds,
                     ),
                     LinkAction::Reveal(path) => {
                         if let Err(error) = platform::reveal(&path) {
@@ -371,6 +436,7 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                         &webview,
                         &page,
                         &dialects,
+                        embeds,
                     ),
                     Some(found) => {
                         if let Err(error) = platform::reveal(&found.file) {
@@ -385,21 +451,27 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
             Event::UserEvent(Message::Back) => {
                 let target = lock(&history).back();
                 match target {
-                    Some(path) => open_file(&path, None, &window, &webview, &page, &dialects),
+                    Some(path) => {
+                        open_file(&path, None, &window, &webview, &page, &dialects, embeds)
+                    }
                     None => log::debug!("back: no earlier file"),
                 }
             }
             Event::UserEvent(Message::Forward) => {
                 let target = lock(&history).forward();
                 match target {
-                    Some(path) => open_file(&path, None, &window, &webview, &page, &dialects),
+                    Some(path) => {
+                        open_file(&path, None, &window, &webview, &page, &dialects, embeds)
+                    }
                     None => log::debug!("forward: no later file"),
                 }
             }
             Event::UserEvent(Message::History(id)) => {
                 let target = lock(&history).go_to(id);
                 match target {
-                    Some(path) => open_file(&path, None, &window, &webview, &page, &dialects),
+                    Some(path) => {
+                        open_file(&path, None, &window, &webview, &page, &dialects, embeds)
+                    }
                     None => log::warn!("history: no node {id}"),
                 }
             }
@@ -423,13 +495,43 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
                 dialects_path.as_deref(),
                 &webview,
                 &page,
+                embeds,
             ),
+            Event::UserEvent(Message::FileAssociation(yes)) => {
+                // A second protection behind the CSP: only an answer to a question that
+                // the page shows counts, and only the first one.
+                if question.swap(false, Ordering::SeqCst) {
+                    answer_question(yes, &webview, &settings, settings_path.as_deref());
+                } else {
+                    log::warn!("file association answer ignored: no question is shown");
+                }
+            }
             Event::UserEvent(Message::PageError(text)) => log::warn!("page: {text}"),
+            Event::UserEvent(Message::Find) => find_bar.opened(),
+            Event::UserEvent(Message::FindBarClosed { user_in_app }) => {
+                find_bar.closed();
+                // The find bar keeps the keyboard focus after it closes (it was the
+                // active window). Only if the user is still in mdviewer: never take the
+                // focus from another program.
+                if user_in_app && let Err(error) = webview.focus() {
+                    log::warn!("cannot give the focus back to the page: {error}");
+                }
+            }
+            Event::UserEvent(Message::Escape) => match find_bar.escape() {
+                EscapeAction::CloseFindBar => {
+                    if let Err(error) = platform::close_find_bar(&webview) {
+                        log::warn!("cannot close the find bar: {error}");
+                    }
+                }
+                EscapeAction::CloseWindow => {
+                    remember_window_state(&window, &settings, settings_path.as_deref());
+                    *control_flow = ControlFlow::Exit;
+                }
+            },
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            }
-            | Event::UserEvent(Message::Close) => {
+            } => {
                 remember_window_state(&window, &settings, settings_path.as_deref());
                 *control_flow = ControlFlow::Exit;
             }
@@ -440,10 +542,61 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
     Ok(())
 }
 
+/// What Escape in the page does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EscapeAction {
+    /// Close the find bar of WebView2; the window stays open.
+    CloseFindBar,
+    /// Close the window.
+    CloseWindow,
+}
+
+/// Whether the find bar of WebView2 (Ctrl+F) can be open, so that Escape closes the find
+/// bar and not the window.
+///
+/// The find bar is not part of the page, and WebView2 has no API that tells whether it
+/// is open (the Find API gives no match count for the find bar of Ctrl+F, tested
+/// 2026-12-15). Two sources tell the viewer:
+/// - "opened": a find key (Ctrl+F, F3), or the find bar window appeared;
+/// - "closed": the find bar window disappeared (Escape inside it, its X, or Escape in
+///   the page), from `platform::watch_find_bar`.
+///
+/// If the window hook does not work (it uses window details that Microsoft does not
+/// document), only the find keys are left: then the first Escape in the page after the
+/// user closed the find bar inside it does nothing. That is better than a closed window.
+#[derive(Debug, Default)]
+pub struct FindBar {
+    /// The find bar opened (or a find key was pressed), and it did not close since.
+    maybe_open: bool,
+}
+
+impl FindBar {
+    /// The find bar opened, or the user pressed Ctrl+F or F3.
+    pub fn opened(&mut self) {
+        self.maybe_open = true;
+    }
+
+    /// The find bar window disappeared.
+    pub fn closed(&mut self) {
+        self.maybe_open = false;
+    }
+
+    /// The page saw Escape. Returns what it does, and forgets the find bar.
+    pub fn escape(&mut self) -> EscapeAction {
+        if std::mem::take(&mut self.maybe_open) {
+            EscapeAction::CloseFindBar
+        } else {
+            EscapeAction::CloseWindow
+        }
+    }
+}
+
 /// The window (title bar) theme for a choice. `None` follows Windows.
 ///
 /// The page theme does not use the WebView2 `PreferredColorScheme` setting: it had
-/// no effect in InPrivate mode (tested 2026-11-06). The page uses `data-theme` instead.
+/// no effect on the page in InPrivate mode (tested 2026-11-06). The page uses
+/// `data-theme` instead. The setting is used only for the parts that the browser draws
+/// itself, such as the find bar (`platform::set_browser_theme`).
 pub fn window_theme(theme: ThemeChoice) -> Option<WindowTheme> {
     match theme {
         ThemeChoice::Auto => None,
@@ -460,9 +613,10 @@ fn open_file(
     webview: &WebView,
     page: &Mutex<Page>,
     dialects: &FolderChoices,
+    embeds: embed::Limits,
 ) {
     log::info!("open {}", path.display());
-    let new_page = Page::from_file(path, dialects);
+    let new_page = Page::from_file(path, dialects, embeds);
     window.set_title(&new_page.title);
     let mut url = new_page.site.page_url();
     if let Some(fragment) = fragment {
@@ -489,6 +643,7 @@ fn change_dialect(
     dialects_path: Option<&Path>,
     webview: &WebView,
     page: &Mutex<Page>,
+    embeds: embed::Limits,
 ) {
     let file = lock(page).path.clone();
     let Some(folder) = file.as_deref().and_then(Path::parent) else {
@@ -507,7 +662,7 @@ fn change_dialect(
         log::warn!("cannot save {}: {error}", path.display());
     }
     if let Some(file) = file {
-        let new_page = Page::from_file(&file, dialects);
+        let new_page = Page::from_file(&file, dialects, embeds);
         // The lock is released before the reload: the reload asks for the page again.
         *lock(page) = new_page;
     }
@@ -528,6 +683,11 @@ const FRAGMENT: &AsciiSet = &CONTROLS
 /// A link to a Markdown file: the history follows the link (a new child, or a node that
 /// is already in the tree, see `history.rs`), then the window shows the file. The
 /// history comes first, because the new page shows it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the window parts and the page rules; one struct for the window parts would \
+              change the whole event loop"
+)]
 fn follow(
     path: &Path,
     fragment: Option<&str>,
@@ -536,9 +696,10 @@ fn follow(
     webview: &WebView,
     page: &Mutex<Page>,
     dialects: &FolderChoices,
+    embeds: embed::Limits,
 ) {
     lock(history).follow_link(path, fragment.is_some());
-    open_file(path, fragment, window, webview, page, dialects);
+    open_file(path, fragment, window, webview, page, dialects, embeds);
 }
 
 /// A file from "Open…" or drag and drop: the history starts again with only this file
@@ -550,9 +711,52 @@ fn start_again(
     webview: &WebView,
     page: &Mutex<Page>,
     dialects: &FolderChoices,
+    embeds: embed::Limits,
 ) {
     lock(history).start_again(path);
-    open_file(path, None, window, webview, page, dialects);
+    open_file(path, None, window, webview, page, dialects, embeds);
+}
+
+/// Does what the user answered in the question bar (the page script has already
+/// removed the bar).
+///
+/// "Yes" registers this program and opens the Windows page where the user selects the
+/// default program. If the registration fails, the setting stays "ask", so that the
+/// question comes again at the next start. "No" is saved, and mdviewer does not ask again.
+fn answer_question(
+    yes: bool,
+    webview: &WebView,
+    settings: &Mutex<Settings>,
+    settings_path: Option<&Path>,
+) {
+    let answer = if yes {
+        match file_association::current_program()
+            .and_then(|exe| platform::register_markdown_files(&exe).map(|()| exe))
+        {
+            Ok(exe) => {
+                log::info!("registered for Markdown files: {}", exe.display());
+                notice(
+                    webview,
+                    "mdviewer is registered. In the Windows settings, select mdviewer for .md files.",
+                );
+                if let Err(error) = platform::choose_default_program() {
+                    log::warn!("{error}");
+                }
+                FileAssociation::Yes
+            }
+            Err(error) => {
+                log::error!("cannot register for Markdown files: {error}");
+                notice(webview, &format!("Cannot register mdviewer: {error}"));
+                return;
+            }
+        }
+    } else {
+        log::info!("the user does not want mdviewer for Markdown files");
+        FileAssociation::No
+    };
+    let mut current = lock(settings);
+    current.file_association = answer;
+    save(&current, settings_path);
 }
 
 /// Shows a short message at the bottom of the page.
@@ -599,11 +803,13 @@ fn save(settings: &Settings, path: Option<&Path>) {
     };
     match settings.save(path) {
         Ok(()) => log::info!(
-            "settings saved: theme {}, remote images {}, history panel {} ({} px)",
+            "settings saved: theme {}, remote images {}, history panel {} ({} px), \
+             file association {}",
             settings.theme.id(),
             settings.remote_images.id(),
             settings.history_panel.id(),
-            settings.history_panel_width.pixels()
+            settings.history_panel_width.pixels(),
+            settings.file_association.id()
         ),
         Err(error) => log::warn!("cannot save {}: {error}", path.display()),
     }
@@ -614,11 +820,14 @@ fn save(settings: &Settings, path: Option<&Path>) {
 /// 2. a viewer file (`/_mdviewer/...`, see [`assets`]). This path is reserved: it never
 ///    serves a file from the document folder, because the CSP allows scripts from it;
 /// 3. a local image or media file below the root folder (`Site::servable_file`).
+///
+/// `question`: the page shows the question bar (see `file_association.rs`).
 pub fn respond(
     path: &str,
     page: &Page,
     settings: &Settings,
     history: &History,
+    question: bool,
 ) -> Response<Cow<'static, [u8]>> {
     const HTML: &str = "text/html; charset=utf-8";
     // A reload must get the page with the current settings, never an old copy.
@@ -631,7 +840,7 @@ pub fn respond(
     );
     let (status, content_type, cache, body): (_, _, _, Cow<'static, [u8]>) =
         if page.site.is_page_path(path) {
-            let html = page.document(settings, history).into_bytes();
+            let html = page.document(settings, history, question).into_bytes();
             (StatusCode::OK, HTML, NO_STORE, Cow::Owned(html))
         } else if path.starts_with(assets::PREFIX) {
             match assets::find(path) {
@@ -699,7 +908,7 @@ pub fn clean_log_text(text: &str) -> String {
 pub fn parse_message(text: &str) -> Option<Message> {
     match text {
         "ready" => Some(Message::Ready),
-        "close" => Some(Message::Close),
+        "escape" => Some(Message::Escape),
         "open" => Some(Message::Open),
         "back" => Some(Message::Back),
         "forward" => Some(Message::Forward),
@@ -716,6 +925,11 @@ pub fn parse_message(text: &str) -> Option<Message> {
                 "error" => Some(Message::PageError(clean_log_text(value))),
                 "link" => Some(Message::Link(value.to_owned())),
                 "wikilink" => Some(Message::WikiLink(value.to_owned())),
+                "association" => match value {
+                    "yes" => Some(Message::FileAssociation(true)),
+                    "no" => Some(Message::FileAssociation(false)),
+                    _ => None,
+                },
                 _ => None,
             }
         }
@@ -810,11 +1024,13 @@ mod tests {
     #[test]
     fn root_gives_page_with_security_headers() {
         let settings = Settings::default();
-        let response = respond("/", &page(), &settings, &History::default());
+        let response = respond("/", &page(), &settings, &History::default(), false);
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.body().as_ref(),
-            page().document(&settings, &History::default()).as_bytes()
+            page()
+                .document(&settings, &History::default(), false)
+                .as_bytes()
         );
         let headers = response.headers();
         assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
@@ -834,6 +1050,7 @@ mod tests {
             &page(),
             &Settings::default(),
             &History::default(),
+            false,
         );
         assert_eq!(response.status(), StatusCode::OK);
         let headers = response.headers();
@@ -872,7 +1089,7 @@ mod tests {
     #[test]
     fn page_and_csp_follow_the_current_settings() {
         let blocked = images(RemoteImages::Block);
-        let response = respond("/", &page(), &blocked, &History::default());
+        let response = respond("/", &page(), &blocked, &History::default(), false);
         assert_eq!(
             response.headers()[header::CONTENT_SECURITY_POLICY],
             csp(RemoteImages::Block).as_str()
@@ -884,7 +1101,13 @@ mod tests {
     #[test]
     fn other_paths_are_not_found_and_also_have_the_csp() {
         for path in ["/other.md", "/image.png", "", "/../secret"] {
-            let response = respond(path, &page(), &Settings::default(), &History::default());
+            let response = respond(
+                path,
+                &page(),
+                &Settings::default(),
+                &History::default(),
+                false,
+            );
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
             assert!(response.body().is_empty(), "{path}");
             assert_eq!(
@@ -1016,11 +1239,18 @@ mod tests {
             &page,
             &Settings::default(),
             &History::default(),
+            false,
         );
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
         assert_eq!(response.body().as_ref(), b"PNG data");
-        let page_response = respond("/note.md", &page, &Settings::default(), &History::default());
+        let page_response = respond(
+            "/note.md",
+            &page,
+            &Settings::default(),
+            &History::default(),
+            false,
+        );
         assert_eq!(
             page_response.headers()[header::CONTENT_TYPE],
             "text/html; charset=utf-8"
@@ -1036,6 +1266,7 @@ mod tests {
             &page,
             &Settings::default(),
             &History::default(),
+            false,
         );
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
@@ -1084,10 +1315,53 @@ mod tests {
         let (_dir, page) = page_in_vault();
         let mut history = History::new(Some(Path::new(r"D:\note.md")));
         history.set_scroll(77);
-        let response = respond("/note.md", &page, &Settings::default(), &history);
+        let response = respond("/note.md", &page, &Settings::default(), &history, false);
         let html = String::from_utf8(response.body().to_vec()).unwrap();
         assert!(html.contains("data-scroll=\"77\""), "{html}");
         assert!(html.contains("data-history=\"0\""), "{html}");
+    }
+
+    #[test]
+    fn escape_closes_the_window_when_no_find_key_was_pressed() {
+        let mut find_bar = FindBar::default();
+        assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);
+    }
+
+    #[test]
+    fn escape_closes_the_find_bar_first_and_then_the_window() {
+        let mut find_bar = FindBar::default();
+        find_bar.opened();
+        assert_eq!(find_bar.escape(), EscapeAction::CloseFindBar);
+        assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);
+    }
+
+    #[test]
+    fn after_the_find_bar_closed_itself_one_escape_closes_the_window() {
+        // Ctrl+F, then Escape inside the find bar (or its X): the window hook reports it.
+        let mut find_bar = FindBar::default();
+        find_bar.opened();
+        find_bar.closed();
+        assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);
+    }
+
+    #[test]
+    fn the_find_bar_can_open_again_after_it_closed() {
+        let mut find_bar = FindBar::default();
+        find_bar.opened();
+        find_bar.closed();
+        find_bar.opened();
+        assert_eq!(find_bar.escape(), EscapeAction::CloseFindBar);
+        assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);
+    }
+
+    #[test]
+    fn many_find_keys_need_only_one_escape() {
+        // Ctrl+F, then F3 for the next match: the find bar is open only one time.
+        let mut find_bar = FindBar::default();
+        find_bar.opened();
+        find_bar.opened();
+        assert_eq!(find_bar.escape(), EscapeAction::CloseFindBar);
+        assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);
     }
 
     #[test]
@@ -1118,7 +1392,9 @@ mod tests {
     #[test]
     fn messages_are_parsed_exactly() {
         assert_eq!(parse_message("ready"), Some(Message::Ready));
-        assert_eq!(parse_message("close"), Some(Message::Close));
+        assert_eq!(parse_message("escape"), Some(Message::Escape));
+        // The page cannot send it: it comes from the key handler.
+        assert_eq!(parse_message("find"), None);
         assert_eq!(parse_message("open"), Some(Message::Open));
         assert_eq!(
             parse_message("theme:dark"),
@@ -1151,8 +1427,42 @@ mod tests {
         assert_eq!(parse_message("dialect:Obsidian"), None);
         assert_eq!(parse_message("dialect:"), None);
         assert_eq!(parse_message("colors:dark"), None);
-        assert_eq!(parse_message("Close"), None);
+        assert_eq!(parse_message("Escape"), None);
+        assert_eq!(parse_message("close"), None);
         assert_eq!(parse_message(""), None);
+    }
+
+    #[test]
+    fn question_answers_are_parsed_exactly() {
+        assert_eq!(
+            parse_message("association:yes"),
+            Some(Message::FileAssociation(true))
+        );
+        assert_eq!(
+            parse_message("association:no"),
+            Some(Message::FileAssociation(false))
+        );
+        for other in [
+            "association:Yes",
+            "association:ask",
+            "association:",
+            "association",
+            "association:yes ",
+            "register",
+        ] {
+            assert_eq!(parse_message(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_page_shows_the_question_only_while_it_is_asked() {
+        let settings = Settings::default();
+        let asked = respond("/", &page(), &settings, &History::default(), true);
+        let html = String::from_utf8(asked.body().to_vec()).unwrap();
+        assert!(html.contains(crate::page::QUESTION_BAR), "{html}");
+        let answered = respond("/", &page(), &settings, &History::default(), false);
+        let html = String::from_utf8(answered.body().to_vec()).unwrap();
+        assert!(!html.contains("id=\"mdviewer-question\""), "{html}");
     }
 
     #[test]
@@ -1235,6 +1545,18 @@ mod tests {
         assert!(SCRIPT.contains(&format!("\"{}\"", crate::page::PANEL_BUTTON_ID)));
         assert!(SCRIPT.contains(&format!("\"{}\"", crate::page::PANEL_ID)));
         assert!(SCRIPT.contains(&format!("\"{}\"", crate::page::RESIZER_ID)));
+        // The ids of the question bar and its buttons.
+        for id in [
+            "mdviewer-question",
+            "mdviewer-question-yes",
+            "mdviewer-question-no",
+        ] {
+            assert!(
+                crate::page::QUESTION_BAR.contains(&format!("id=\"{id}\"")),
+                "{id}"
+            );
+            assert!(SCRIPT.contains(&format!("\"{id}\"")), "{id}");
+        }
         // The script uses the same limits for the width as the settings.
         for (name, value) in [
             ("PANEL_MIN", PanelWidth::MIN),

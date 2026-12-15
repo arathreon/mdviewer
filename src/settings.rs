@@ -150,6 +150,76 @@ impl WindowState {
     }
 }
 
+/// Whether mdviewer opens Markdown files from File Explorer (the "file association").
+///
+/// mdviewer asks one time, with a bar at the top of the page (only in release builds,
+/// see `file_association.rs`). The answer is saved here, and then mdviewer never asks
+/// again; `mdviewer --register` and `--unregister` change it later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileAssociation {
+    /// Not asked yet: the page shows the question.
+    #[default]
+    Ask,
+    /// The user said yes: mdviewer is registered for `.md` files.
+    Yes,
+    /// The user said no: mdviewer does not ask again.
+    No,
+}
+
+impl Choice for FileAssociation {
+    const ALL: &'static [Self] = &[
+        FileAssociation::Ask,
+        FileAssociation::Yes,
+        FileAssociation::No,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            FileAssociation::Ask => "ask",
+            FileAssociation::Yes => "yes",
+            FileAssociation::No => "no",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            FileAssociation::Ask => "Ask",
+            FileAssociation::Yes => "Yes",
+            FileAssociation::No => "No",
+        }
+    }
+}
+
+/// Whether mdviewer searches the file names of the vault for an embedded note
+/// (`![[Note]]`) that is not at the exact places (see `embed.rs`). Only in the
+/// settings file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmbedSearch {
+    /// Search, as Obsidian finds a note by its name alone.
+    #[default]
+    Yes,
+    /// Do not list the vault when a page opens; such embeds stay faded links.
+    No,
+}
+
+impl Choice for EmbedSearch {
+    const ALL: &'static [Self] = &[EmbedSearch::Yes, EmbedSearch::No];
+
+    fn id(self) -> &'static str {
+        match self {
+            EmbedSearch::Yes => "yes",
+            EmbedSearch::No => "no",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            EmbedSearch::Yes => "Yes",
+            EmbedSearch::No => "No",
+        }
+    }
+}
+
 /// The width of the history panel in CSS pixels. The value is always between
 /// [`MIN`](Self::MIN) and [`MAX`](Self::MAX), also when the settings file has another
 /// number.
@@ -186,6 +256,51 @@ impl Default for PanelWidth {
     }
 }
 
+/// A whole number from the settings file, always between `LOW` and `HIGH` (also when
+/// the file has another number). A new installation gets `DEFAULT`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounded<const LOW: u32, const HIGH: u32, const DEFAULT: u32>(u32);
+
+impl<const LOW: u32, const HIGH: u32, const DEFAULT: u32> Bounded<LOW, HIGH, DEFAULT> {
+    /// The smallest value.
+    pub const MIN: u32 = LOW;
+    /// The largest value.
+    pub const MAX: u32 = HIGH;
+    /// The value of a new installation.
+    pub const DEFAULT: u32 = DEFAULT;
+
+    /// A value, moved into the allowed range.
+    pub fn new(value: u32) -> Self {
+        Self(value.clamp(LOW, HIGH))
+    }
+
+    /// Reads a value from text (a whole number without a sign). A number out of the
+    /// range is moved into it; text that is not a number gives `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        text.parse().ok().map(Self::new)
+    }
+
+    /// The value.
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<const LOW: u32, const HIGH: u32, const DEFAULT: u32> Default for Bounded<LOW, HIGH, DEFAULT> {
+    fn default() -> Self {
+        Self::new(DEFAULT)
+    }
+}
+
+/// How many levels of embedded notes (`![[Note]]`) show inside each other. 0 shows
+/// note embeds as links. Obsidian stops at about 5 levels, so 5 shows the same.
+pub type EmbedDepth = Bounded<0, 10, 5>;
+
+/// The maximum number of embedded notes on one page, so that a vault with many embeds
+/// in each note cannot make the page slow (3 embeds in each note give 363 notes at 5
+/// levels).
+pub type EmbedLimit = Bounded<1, 1000, 100>;
+
 /// All user settings. They are saved in `%APPDATA%\mdviewer\settings.ini`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Settings {
@@ -200,6 +315,14 @@ pub struct Settings {
     pub history_panel_width: PanelWidth,
     /// Whether the window opens maximized (saved when the window closes).
     pub window: WindowState,
+    /// Whether mdviewer opens Markdown files from File Explorer (asked one time).
+    pub file_association: FileAssociation,
+    /// How many levels of embedded notes show (only in the settings file).
+    pub embed_depth: EmbedDepth,
+    /// The maximum number of embedded notes on one page (only in the settings file).
+    pub embed_limit: EmbedLimit,
+    /// Whether a not-found embedded note is searched in the vault (only in the file).
+    pub embed_search: EmbedSearch,
 }
 
 impl Settings {
@@ -236,6 +359,10 @@ impl Settings {
                     None => log::warn!("settings: unknown value {value:?} for {key:?} ignored"),
                 },
                 "window" => set(&mut settings.window, key, value),
+                "file_association" => set(&mut settings.file_association, key, value),
+                "embed_depth" => set_number(&mut settings.embed_depth, key, value),
+                "embed_limit" => set_number(&mut settings.embed_limit, key, value),
+                "embed_search" => set(&mut settings.embed_search, key, value),
                 _ => log::warn!("settings: unknown key {key:?} ignored"),
             }
         }
@@ -255,12 +382,32 @@ impl Settings {
              # history_panel_width: the width of the history panel in pixels (160 to 800)\n\
              history_panel_width = {}\n\
              # window: normal or maximized (saved when the window closes)\n\
-             window = {}\n",
+             window = {}\n\
+             # file_association: ask, yes or no (whether mdviewer opens .md files from\n\
+             # File Explorer; \"ask\" shows the question one time)\n\
+             file_association = {}\n\
+             # embed_depth: how many levels of embedded notes (![[Note]]) show inside\n\
+             # each other ({} to {}; 0 shows embedded notes as links)\n\
+             embed_depth = {}\n\
+             # embed_limit: the maximum number of embedded notes on one page ({} to {})\n\
+             embed_limit = {}\n\
+             # embed_search: yes or no (whether mdviewer searches the vault for an\n\
+             # embedded note that is not in the folder of the note or at the path of\n\
+             # the link)\n\
+             embed_search = {}\n",
             self.theme.id(),
             self.remote_images.id(),
             self.history_panel.id(),
             self.history_panel_width.pixels(),
-            self.window.id()
+            self.window.id(),
+            self.file_association.id(),
+            EmbedDepth::MIN,
+            EmbedDepth::MAX,
+            self.embed_depth.get(),
+            EmbedLimit::MIN,
+            EmbedLimit::MAX,
+            self.embed_limit.get(),
+            self.embed_search.id()
         )
     }
 
@@ -284,6 +431,18 @@ fn set<C: Choice>(target: &mut C, key: &str, value: &str) {
     }
 }
 
+/// Sets a number from text, or keeps the old value and writes a warning.
+fn set_number<const LOW: u32, const HIGH: u32, const DEFAULT: u32>(
+    target: &mut Bounded<LOW, HIGH, DEFAULT>,
+    key: &str,
+    value: &str,
+) {
+    match Bounded::parse(value) {
+        Some(number) => *target = number,
+        None => log::warn!("settings: unknown value {value:?} for {key:?} ignored"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +461,8 @@ mod tests {
         ids_go_both_ways::<RemoteImages>();
         ids_go_both_ways::<HistoryPanel>();
         ids_go_both_ways::<WindowState>();
+        ids_go_both_ways::<FileAssociation>();
+        ids_go_both_ways::<EmbedSearch>();
         assert_eq!(ThemeChoice::from_id("Dark"), None);
         assert_eq!(RemoteImages::from_id("BLOCK"), None);
     }
@@ -314,12 +475,14 @@ mod tests {
         assert_eq!(settings.history_panel, HistoryPanel::Hide);
         assert_eq!(settings.history_panel_width.pixels(), 260);
         assert_eq!(settings.window, WindowState::Normal);
+        assert_eq!(settings.file_association, FileAssociation::Ask);
     }
 
     #[test]
     fn parse_reads_values_with_spaces_and_comments() {
         let text = "# comment\n\n  theme =  dark  \nremote_images=block\nhistory_panel = show\n\
-                    history_panel_width = 333\nwindow = maximized\n";
+                    history_panel_width = 333\nwindow = maximized\nfile_association = no\n\
+                    embed_depth = 2\nembed_limit = 30\nembed_search = no\n";
         assert_eq!(
             Settings::parse(text),
             Settings {
@@ -328,6 +491,10 @@ mod tests {
                 history_panel: HistoryPanel::Show,
                 history_panel_width: PanelWidth::new(333),
                 window: WindowState::Maximized,
+                file_association: FileAssociation::No,
+                embed_depth: EmbedDepth::new(2),
+                embed_limit: EmbedLimit::new(30),
+                embed_search: EmbedSearch::No,
             }
         );
     }
@@ -336,8 +503,32 @@ mod tests {
     fn parse_ignores_bad_lines_and_unknown_values() {
         let text = "theme = purple\nremote_images = maybe\nhistory_panel = 1\nno equals sign\ncolor = red\n\
                     history_panel_width = wide\nhistory_panel_width = -5\nhistory_panel_width = 2.5\n\
-                    window = Maximized\nwindow = full\n";
+                    window = Maximized\nwindow = full\nfile_association = YES\nfile_association = maybe\n\
+                    embed_depth = -1\nembed_depth = three\nembed_limit = 1.5\nembed_limit = \n\
+                    embed_search = No\nembed_search = off\n";
         assert_eq!(Settings::parse(text), Settings::default());
+    }
+
+    #[test]
+    fn embed_defaults_are_obsidian_like_and_numbers_stay_in_their_range() {
+        let settings = Settings::default();
+        assert_eq!(settings.embed_depth.get(), 5);
+        assert_eq!(settings.embed_limit.get(), 100);
+        assert_eq!(settings.embed_search, EmbedSearch::Yes);
+        // 0 is allowed for the depth (embeds show as links), not for the limit.
+        let low = Settings::parse("embed_depth = 0\nembed_limit = 0\n");
+        assert_eq!(low.embed_depth.get(), 0);
+        assert_eq!(low.embed_limit.get(), EmbedLimit::MIN);
+        // A typing error such as 1000 levels must not freeze the program.
+        let high = Settings::parse("embed_depth = 1000\nembed_limit = 4294967295\n");
+        assert_eq!(high.embed_depth.get(), EmbedDepth::MAX);
+        assert_eq!(high.embed_limit.get(), EmbedLimit::MAX);
+        // Larger than u32: not a number for the parser, so the old value stays.
+        assert_eq!(
+            Settings::parse("embed_limit = 99999999999\n").embed_limit,
+            EmbedLimit::default()
+        );
+        assert_eq!(EmbedDepth::parse(" 3"), None);
     }
 
     #[test]
@@ -379,14 +570,22 @@ mod tests {
         for &theme in ThemeChoice::ALL {
             for &remote_images in RemoteImages::ALL {
                 for &history_panel in HistoryPanel::ALL {
-                    let settings = Settings {
-                        theme,
-                        remote_images,
-                        history_panel,
-                        history_panel_width: PanelWidth::new(420),
-                        window: WindowState::Maximized,
-                    };
-                    assert_eq!(Settings::parse(&settings.to_text()), settings);
+                    for &file_association in FileAssociation::ALL {
+                        for &embed_search in EmbedSearch::ALL {
+                            let settings = Settings {
+                                theme,
+                                remote_images,
+                                history_panel,
+                                history_panel_width: PanelWidth::new(420),
+                                window: WindowState::Maximized,
+                                file_association,
+                                embed_depth: EmbedDepth::new(7),
+                                embed_limit: EmbedLimit::new(1),
+                                embed_search,
+                            };
+                            assert_eq!(Settings::parse(&settings.to_text()), settings);
+                        }
+                    }
                 }
             }
         }
@@ -402,6 +601,10 @@ mod tests {
             history_panel: HistoryPanel::Show,
             history_panel_width: PanelWidth::new(500),
             window: WindowState::Maximized,
+            file_association: FileAssociation::Yes,
+            embed_depth: EmbedDepth::new(0),
+            embed_limit: EmbedLimit::new(1000),
+            embed_search: EmbedSearch::No,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

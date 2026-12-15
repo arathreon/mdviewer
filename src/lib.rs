@@ -3,7 +3,9 @@
 pub mod assets;
 pub mod context;
 pub mod dialect;
+pub mod embed;
 pub mod feature;
+pub mod file_association;
 pub mod history;
 pub mod links;
 pub mod logging;

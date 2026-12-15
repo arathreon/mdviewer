@@ -41,5 +41,16 @@ updates:
       cargo-minor-and-patch:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # `windows` and `windows-core` must be the versions that `webview2-com` (the
+      # WebView2 crate of wry) uses: src/platform/windows gives their types (HSTRING,
+      # Interface, Result) to webview2-com. A newer version adds a second copy of these
+      # types, and the build fails (CI on 2026-12-15: windows-core 0.100 with
+      # webview2-com 0.39.1, which needs ^0.62). Update them by hand, together with
+      # webview2-com, when it moves; `cargo tree -i windows-core` must show one version.
+      - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows-core
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     commit-message:
       prefix: deps

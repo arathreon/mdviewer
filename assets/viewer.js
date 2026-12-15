@@ -300,6 +300,10 @@
     }
   });
 
+  // The keys. Escape only tells Rust: the find bar of WebView2 (Ctrl+F) is not part of
+  // the page, so the page cannot see whether it is open. Rust watches the find keys
+  // itself (the page does not always get them) and decides whether Escape closes the
+  // find bar or the window. The script must not stop Ctrl+F or F3.
   document.addEventListener("keydown", (event) => {
     const others = event.altKey || event.shiftKey || event.metaKey;
     const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight";
@@ -312,7 +316,7 @@
     const altOnly = event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey;
     const key = event.key.toLowerCase();
     if (event.key === "Escape" && !others && !event.ctrlKey) {
-      send("close");
+      send("escape");
     } else if (key === "o" && event.ctrlKey && !others) {
       event.preventDefault();
       leave("open");
@@ -351,8 +355,24 @@
     ["mdviewer-forward", "forward"],
   ];
 
+  // The buttons of the question bar ("Open Markdown files with mdviewer?", only in
+  // release builds; see src/file_association.rs) and their answers. The bar goes away
+  // at once; Rust accepts only the first answer, and only while it asks.
+  const ANSWERS = [
+    ["mdviewer-question-yes", "association:yes"],
+    ["mdviewer-question-no", "association:no"],
+  ];
+
   document.addEventListener("click", (event) => {
     const target = event.target;
+    for (const [id, message] of ANSWERS) {
+      const button = byId(id);
+      if (button && target === button) {
+        byId("mdviewer-question")?.remove();
+        send(message);
+        return;
+      }
+    }
     for (const [id, message] of BUTTONS) {
       const button = byId(id);
       if (button && target === button) {
