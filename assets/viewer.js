@@ -300,6 +300,10 @@
     }
   });
 
+  // The keys. Escape only tells Rust: the find bar of WebView2 (Ctrl+F) is not part of
+  // the page, so the page cannot see whether it is open. Rust watches the find keys
+  // itself (the page does not always get them) and decides whether Escape closes the
+  // find bar or the window. The script must not stop Ctrl+F or F3.
   document.addEventListener("keydown", (event) => {
     const others = event.altKey || event.shiftKey || event.metaKey;
     const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight";
@@ -312,7 +316,7 @@
     const altOnly = event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey;
     const key = event.key.toLowerCase();
     if (event.key === "Escape" && !others && !event.ctrlKey) {
-      send("close");
+      send("escape");
     } else if (key === "o" && event.ctrlKey && !others) {
       event.preventDefault();
       leave("open");

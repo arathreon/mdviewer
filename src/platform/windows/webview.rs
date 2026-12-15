@@ -1,6 +1,8 @@
 //! WebView2 options.
 
-use wry::{WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{Theme, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+
+use crate::settings::ThemeChoice;
 
 /// The origin of all pages. With `with_https_scheme(true)`, WebView2 shows the
 /// `mdviewer://` protocol as `https://mdviewer.localhost` (see `configure_webview`).
@@ -22,12 +24,33 @@ const BROWSER_ARGS: &str = "--disable-gpu --disable-gpu-compositing --renderer-p
                             --auth-server-allowlist=mdviewer.invalid \
                             --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
-/// Adds the WebView2 options to the builder: the browser arguments, and the `https`
-/// form of the page address ([`ORIGIN`]).
-pub fn configure_webview(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
+/// Adds the WebView2 options to the builder: the browser arguments, the `https` form
+/// of the page address ([`ORIGIN`]), and the theme of the browser parts
+/// (see [`set_browser_theme`]).
+pub fn configure_webview(builder: WebViewBuilder<'_>, theme: ThemeChoice) -> WebViewBuilder<'_> {
     builder
         .with_additional_browser_args(BROWSER_ARGS)
         .with_https_scheme(true)
+        .with_theme(browser_theme(theme))
+}
+
+/// Gives the theme to the parts that the browser draws itself: the find bar (Ctrl+F),
+/// the scroll bars and the open dropdown lists. The page itself uses `data-theme`.
+///
+/// This is the WebView2 `PreferredColorScheme` setting. It does not change the page in
+/// InPrivate mode (tested 2026-11-06), but it changes the find bar (tested 2026-12-15:
+/// without it, the find bar stays light on a dark page).
+pub fn set_browser_theme(webview: &WebView, theme: ThemeChoice) -> wry::Result<()> {
+    webview.set_theme(browser_theme(theme))
+}
+
+/// The WebView2 theme for a choice. `Auto` follows Windows, as the page does.
+fn browser_theme(theme: ThemeChoice) -> Theme {
+    match theme {
+        ThemeChoice::Auto => Theme::Auto,
+        ThemeChoice::Light => Theme::Light,
+        ThemeChoice::Dark => Theme::Dark,
+    }
 }
 
 #[cfg(test)]
@@ -41,6 +64,14 @@ mod tests {
         assert!(
             BROWSER_ARGS.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection")
         );
+    }
+
+    #[test]
+    fn the_browser_parts_get_the_theme_of_the_page() {
+        // `wry::Theme` has no `PartialEq`, so the test uses `matches!`.
+        assert!(matches!(browser_theme(ThemeChoice::Auto), Theme::Auto));
+        assert!(matches!(browser_theme(ThemeChoice::Light), Theme::Light));
+        assert!(matches!(browser_theme(ThemeChoice::Dark), Theme::Dark));
     }
 
     #[test]

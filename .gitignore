@@ -3,3 +3,6 @@
 /dist
 # Local MCP server settings of each developer
 /.mcp.json
+# Obsidian's own files, if the example vault is opened in Obsidian
+/example/.obsidian/*
+!/example/.obsidian/app.json

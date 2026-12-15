@@ -13,7 +13,10 @@
 //! | Item | What it does | Windows |
 //! |---|---|---|
 //! | `ORIGIN` | The origin of the page (`<scheme>://<host>`) for the `mdviewer` protocol. | `https://mdviewer.localhost` |
-//! | `configure_webview` | Engine options, and the options that make the page use `ORIGIN`. | WebView2 browser arguments |
+//! | `configure_webview` | Engine options, and the options that make the page use `ORIGIN`. Also the theme of the browser parts (see `set_browser_theme`). | WebView2 browser arguments |
+//! | `set_browser_theme` | Gives the theme choice to the parts that the engine draws itself (find bar, scroll bars, dropdown lists). | `PreferredColorScheme` |
+//! | `close_find_bar` | Closes the find bar of the engine (Ctrl+F). Nothing happens if it is not open. | `ICoreWebView2Find::Stop` |
+//! | `watch_find_keys` | Calls a function when the user presses a key that opens the find bar (Ctrl+F, F3), also when the engine handles the key before the page. | `AcceleratorKeyPressed` |
 //! | `install_request_filter` | Sends each request of the web view through `network::block_reason`. Must fail if it cannot (fail closed). | `WebResourceRequested` |
 //! | `pick_markdown_file` | The native "Open" dialog. `Ok(None)` when the user cancels. | `IFileOpenDialog` |
 //! | `open_external` | Opens an `http`, `https` or `mailto` address in the default program. Checks the scheme again. | `ShellExecuteW` |

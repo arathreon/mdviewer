@@ -17,7 +17,7 @@ use mdviewer::dialect::choices::FolderChoices;
 use mdviewer::file_association::{self, Command};
 use mdviewer::page::{APP_NAME, Page};
 use mdviewer::settings::{FileAssociation, Settings};
-use mdviewer::{paths, platform, viewer};
+use mdviewer::{embed, paths, platform, viewer};
 
 /// Release builds ask the question and update a moved registration; debug builds
 /// (`cargo run`, tests) never do (see `file_association.rs`).
@@ -66,7 +66,7 @@ fn main() {
     log::debug!("dialect choices for {} folders", dialects.len());
 
     let page = match file {
-        Some(path) => Page::from_file(&path, &dialects),
+        Some(path) => Page::from_file(&path, &dialects, embed::Limits::of(&settings)),
         None => {
             log::warn!("no file given");
             Page::message(

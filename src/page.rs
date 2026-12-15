@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use crate::context::Context;
 use crate::dialect::choices::{DialectChoice, FolderChoices, Origin, Selection};
+use crate::embed::{self, Embeds};
 use crate::history::History;
 use crate::render::RenderEnv;
 use crate::settings::{Choice, HistoryPanel, PanelWidth, Settings};
@@ -94,16 +95,23 @@ impl Page {
     /// `choices`, that dialect renders the page. The detection runs also then, so that
     /// the selector can show the detected dialect.
     ///
+    /// `embeds` limits the embedded notes (`![[Note]]`, see `embed.rs`).
+    ///
     /// If the file cannot be read, the page shows the error.
-    pub fn from_file(path: &Path, choices: &FolderChoices) -> Page {
-        Self::from_loaded(path, Context::load(path), choices)
+    pub fn from_file(path: &Path, choices: &FolderChoices, embeds: embed::Limits) -> Page {
+        Self::from_loaded(path, Context::load(path), choices, embeds)
     }
 
     /// Makes the page of [`Page::from_file`] from the result of a [`Context`] load.
     ///
     /// Tests give a context from [`Context::load_in`], so that the folders and the vault
     /// list of the computer cannot change the page.
-    fn from_loaded(path: &Path, loaded: std::io::Result<Context>, choices: &FolderChoices) -> Page {
+    fn from_loaded(
+        path: &Path,
+        loaded: std::io::Result<Context>,
+        choices: &FolderChoices,
+        limits: embed::Limits,
+    ) -> Page {
         let started = Instant::now();
         let ctx = match loaded {
             Ok(ctx) => ctx,
@@ -129,16 +137,20 @@ impl Page {
         };
         let features = (selection.dialect().features)(&ctx);
         let site = Site::for_document(&site_root(&ctx), ctx.path());
+        let embeds = Embeds::new(limits, &features);
         let env = RenderEnv {
             document: Some(ctx.path()),
             vault: ctx.obsidian_vault(),
             site: Some(&site),
+            embeds: Some(&embeds),
+            parents: &[],
         };
         let body = render::render_in(ctx.text(), &features, &env);
         log::info!(
-            "{}: dialect {}, {} bytes of HTML in {:.2?}",
+            "{}: dialect {}, {} embedded notes, {} bytes of HTML in {:.2?}",
             ctx.path().display(),
             selection.describe(),
+            embeds.shown(),
             body.len(),
             started.elapsed()
         );
@@ -469,7 +481,12 @@ mod tests {
     /// `.obsidian` folder above the temporary folder, or the vaults of the user, cannot
     /// change the result.
     fn page_in(dir: &TempDir, path: &Path, choices: &FolderChoices) -> Page {
-        Page::from_loaded(path, Context::load_in(path, Some(dir.path()), &[]), choices)
+        Page::from_loaded(
+            path,
+            Context::load_in(path, Some(dir.path()), &[]),
+            choices,
+            embed::Limits::default(),
+        )
     }
 
     fn with_theme(theme: ThemeChoice) -> Settings {
@@ -927,6 +944,157 @@ mod tests {
     }
 
     #[test]
+    fn a_vault_page_embeds_notes_with_the_limits_of_the_settings() {
+        let dir = TempDir::new("page-embeds");
+        let vault = dir.path().join("Vault");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        std::fs::write(vault.join("Other.md"), "# Other heading\n\nOther text\n").unwrap();
+        let note = vault.join("note.md");
+        std::fs::write(&note, "# Note\n\n![[Other]]\n").unwrap();
+        let load = |limits| {
+            Page::from_loaded(
+                &note,
+                Context::load_in(&note, Some(dir.path()), &[]),
+                &FolderChoices::default(),
+                limits,
+            )
+        };
+
+        // The real Obsidian features: the page heading has an id, the heading in the
+        // box has none.
+        let page = load(embed::Limits::default());
+        assert!(page.body.contains("Other text"), "{}", page.body);
+        assert!(page.body.contains("id=\"note\""), "{}", page.body);
+        assert!(!page.body.contains("id=\"other-heading\""), "{}", page.body);
+
+        let off = load(embed::Limits {
+            depth: 0,
+            ..embed::Limits::default()
+        });
+        assert!(!off.body.contains("Other text"), "{}", off.body);
+        assert!(off.body.contains("href=\"/Other.md\""), "{}", off.body);
+    }
+
+    /// The example vault (`example/`) shows what each of its pages says. If a change of
+    /// the program makes a page wrong, this test fails, so the example stays true.
+    #[test]
+    fn the_example_vault_shows_what_its_pages_say() {
+        let vault = Path::new(env!("CARGO_MANIFEST_DIR")).join("example");
+        let body = |page: &str| {
+            let path = vault.join(page);
+            // The search stops at the vault, so a Git folder above it does not count.
+            Page::from_loaded(
+                &path,
+                Context::load_in(&path, Some(&vault), &[]),
+                &FolderChoices::default(),
+                embed::Limits::default(),
+            )
+            .body
+        };
+        let check = |page: &str, shown: &[&str], hidden: &[&str]| {
+            let html = body(page);
+            assert!(!html.contains("cannot be read"), "{page}: {html}");
+            for text in shown {
+                assert!(html.contains(text), "{page} must show {text:?}: {html}");
+            }
+            for text in hidden {
+                assert!(
+                    !html.contains(text),
+                    "{page} must not show {text:?}: {html}"
+                );
+            }
+            html
+        };
+
+        let start = check(
+            "Start here.md",
+            &["href=\"/Embeds/12%20Many%20embeds.md\""],
+            &[],
+        );
+        assert!(!start.contains("data-wikilink"), "{start}");
+        check(
+            "Embeds/01 Whole note.md",
+            &["A simple recipe for 4 people.", ">Recipe</a>"],
+            &["servings: 4"],
+        );
+        check(
+            "Embeds/02 Section.md",
+            &[
+                "Show embedded notes.",
+                "This subheading belongs",
+                "Not enough time.",
+            ],
+            &["This intro is not", "The schedule is not"],
+        );
+        check(
+            "Embeds/03 Title and alias.md",
+            &[
+                ">My favourite recipe</a>",
+                ">Project plan \u{203a} Risks</a>",
+            ],
+            &[],
+        );
+        check(
+            "Embeds/04 Nested.md",
+            &["This is level 5.", "more than 5 levels"],
+            &["This is level 6."],
+        );
+        let loops = check(
+            "Embeds/05 Loops.md",
+            &["already shown above", "This is Loop B."],
+            &[],
+        );
+        assert_eq!(loops.matches("This is Loop A.").count(), 1, "{loops}");
+        check(
+            "Embeds/06 Footnotes.md",
+            &[
+                "id=\"fn-1\"",
+                "id=\"fn-mdviewer-embed-1-1\"",
+                "This is an inline footnote.",
+            ],
+            &[],
+        );
+        check(
+            "Embeds/07 Folders.md",
+            &[
+                "src=\"/Projects/Website/images/mockup.svg\"",
+                "href=\"/Projects/Website/Colors.md\"",
+                "href=\"/Projects/Website/Design.md#layout\"",
+                "Background: white",
+            ],
+            &[],
+        );
+        check(
+            "Embeds/08 Not found.md",
+            &[
+                "data-wikilink",
+                "has no heading",
+                "The schedule is not in any section embed",
+                "src=\"/Attachments/logo.svg\"",
+            ],
+            &[],
+        );
+        check(
+            "Embeds/09 Vault search.md",
+            &["found it by its name alone", "from the folder Other"],
+            &["You should not see it"],
+        );
+        let layout = check("Embeds/10 Layout.md", &[], &[]);
+        assert_eq!(layout.matches("A short note.").count(), 6, "{layout}");
+        check(
+            "Embeds/11 Rich content.md",
+            &[
+                "language-mermaid",
+                "data-math-style",
+                "<mark>highlighted</mark>",
+            ],
+            &[],
+        );
+        let many = check("Embeds/12 Many embeds.md", &[], &["mdviewer-embed-skipped"]);
+        assert_eq!(many.matches("A short note.").count(), 5, "{many}");
+    }
+
+    #[test]
     fn site_root_is_the_outer_of_vault_and_repository() {
         let dir = TempDir::new("page-site-root");
         let repo = dir.path().join("repo");
@@ -958,7 +1126,7 @@ mod tests {
         let path = dir.path().join("missing.md");
         // The real `from_file`: a missing file causes no folder search, so the
         // computer cannot change the result.
-        let page = Page::from_file(&path, &FolderChoices::default());
+        let page = Page::from_file(&path, &FolderChoices::default(), embed::Limits::default());
         // Only the file name in the title; the full path is in the page text. The text
         // is HTML, so characters such as `'` and `&` in the path are escaped.
         assert_eq!(page.title, "MDViewer - missing.md");

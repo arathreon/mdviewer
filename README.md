@@ -48,7 +48,8 @@ file** onto the window.
 | Key or action | What it does |
 |---|---|
 | **Ctrl+O** or **Open…** | Shows the Windows "Open" dialog. It starts in the folder of the current file. |
-| **Escape** | Closes the window. |
+| **Ctrl+F** | Shows the find bar. It highlights all matches (also in embedded notes) and shows their number. **Enter** and **Shift+Enter** go to the next and the previous match. |
+| **Escape** | Closes the window. After Ctrl+F, the first Escape closes only the find bar. |
 | **Alt+Left**, **←** or the mouse "back" button | Opens the file that you came from, at the place where you left it. |
 | **Alt+Right**, **→** or the mouse "forward" button | Opens the file that you went to last from here. |
 | **Ctrl+H** or the history button | Opens or closes the history panel: the tree of the files of this session. A click opens that file. Drag the right edge of the panel to change its width (double-click: default width). |
@@ -86,6 +87,36 @@ a.md
   a heading, the note opens at the heading.
 - Nothing is lost when you go back and then open a different link: the old branch
   stays in the tree. The tree keeps the last 200 visits.
+
+## Embedded notes
+
+In the Obsidian dialect, `![[Note]]` shows the content of another note in a box, as in
+Obsidian. The name of the note is at the top of the box; a click on it opens the note.
+
+| Form | Shows |
+|---|---|
+| `![[Note]]` | the whole note, without its front matter |
+| `![[Note#Heading]]` | the heading and its text, up to the next heading of the same or a higher level |
+| `![[Note\|Other name]]` | the same content, with "Other name" as the title of the box |
+| `![[image.png]]` | the image |
+
+- Links and images in the box use the folder of the embedded note, as in Obsidian.
+- Math, diagrams, colored code, callouts and footnotes work in the box. Each box has
+  its own footnotes, at its end.
+- A box can contain embeds too, up to 5 levels (`embed_depth` in `settings.ini`). A
+  page shows at most 100 embedded notes (`embed_limit`). A note that embeds itself
+  (directly or through other notes) shows only one time. Each embedded note can be at
+  most 1 MB. When a note is not shown, the box says why.
+- mdviewer first looks for an embedded note at the same places as for a wiki link
+  (see "Privacy"). If the note is not there, mdviewer searches the file names of the
+  vault, as Obsidian finds a note by its name alone. This search runs at most one
+  time for each page, only in an Obsidian vault, and only if `embed_search = yes`
+  (the default). With `embed_search = no`, such an embed is a faded link: a click
+  searches the vault and opens the note.
+- The box shows the note as it was when the page opened.
+
+The folder [example/](example/) is a small Obsidian vault with one page for each case.
+Open `cargo run -- "example/Start here.md"`; each page says what you should see.
 
 ## Open Markdown files from File Explorer
 
@@ -139,7 +170,21 @@ window = normal
 # file_association: ask, yes or no (whether mdviewer opens .md files from
 # File Explorer; "ask" shows the question one time)
 file_association = ask
+# embed_depth: how many levels of embedded notes (![[Note]]) show inside
+# each other (0 to 10; 0 shows embedded notes as links)
+embed_depth = 5
+# embed_limit: the maximum number of embedded notes on one page (1 to 1000)
+embed_limit = 100
+# embed_search: yes or no (whether mdviewer searches the vault for an
+# embedded note that is not in the folder of the note or at the path of
+# the link)
+embed_search = yes
 ```
+
+`embed_depth`, `embed_limit` and `embed_search` are only in this file (not in the
+toolbar). A number
+out of the range is changed to the nearest allowed number. mdviewer reads the file when
+it starts.
 
 Only the state and the width of the history panel are saved, never the history itself.
 The panel leaves at least 600 px for the document, so that its lines stay readable; in
@@ -161,8 +206,14 @@ A Markdown file can contain HTML, so mdviewer treats every file as untrusted:
 - mdviewer never sends your Windows login to an image server, and image servers cannot
   store cookies.
 - When a page opens, mdviewer **does not list your folders**. It finds a vault by
-  checking the parent folders of the file, and it checks wiki links only at a few exact
-  places. Only a click on a faded link searches the vault.
+  checking the parent folders of the file, and it checks wiki links and embedded notes
+  only at a few exact places: the folder of the note, the vault root with the path in
+  the link, and Obsidian's attachment folder. Only a click on a faded link searches the
+  vault, with one exception: an embedded note (`![[Note]]`) that is not at these places.
+  Then mdviewer reads the file names of the vault (not their content), one time for the
+  page. `embed_search = no` in `settings.ini` turns this off.
+- mdviewer reads another note only when the page embeds it (`![[Note]]`), and only
+  inside the vault.
 - The link preview shows a web address exactly as mdviewer sends it, not decoded, so
   hidden characters cannot change how the address looks.
 - The history panel shows file paths only as text, never in HTML attributes, because
@@ -222,7 +273,9 @@ Node.js).
 
 ## Limits
 
-- Embedded notes (`![[Note]]`) show as links, not as the note content.
+- Embedded notes: a block reference (`![[Note#^id]]`) shows the whole note, not only
+  the block. Raw HTML in an embedded note (for example `<img src="a.png">`) uses the
+  folder of the page, not of the note.
 - Obsidian plugins (for example Dataview, Excalidraw, Canvas) and GeoJSON or STL blocks
   are not supported.
 - Windows only. The system code is in `src/platform/`, so that a port to macOS or Linux

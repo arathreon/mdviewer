@@ -297,10 +297,11 @@ test("sends ready after the content is loaded", () => {
   assert.deepEqual(page.sent, ["ready"]);
 });
 
-test("Escape without modifier keys sends close", () => {
+test("Escape without modifier keys sends escape", () => {
   const page = load();
   page.fire("keydown", escape());
-  assert.deepEqual(page.sent, ["close"]);
+  // Rust decides: it closes the find bar or the window.
+  assert.deepEqual(page.sent, ["escape"]);
 });
 
 test("Escape with a modifier key and other keys do nothing", () => {
@@ -331,6 +332,17 @@ test("Ctrl+O sends open and stops the browser default", () => {
   assert.deepEqual(page.sent, ["open", "open"]);
   assert.equal(lower.prevented, true);
   assert.equal(upper.prevented, true);
+});
+
+test("Ctrl+F, F3 and Shift+F3 stay with the browser, which opens its find bar", () => {
+  const page = load();
+  const events = [key("f", { ctrlKey: true }), key("F3"), key("F3", { shiftKey: true })];
+  for (const event of events) {
+    page.fire("keydown", event);
+  }
+  // Rust watches these keys itself (`platform::watch_find_keys`).
+  assert.deepEqual(page.sent, []);
+  assert.ok(events.every((event) => !event.prevented));
 });
 
 test("o without Ctrl, or with other modifier keys, does not open", () => {
