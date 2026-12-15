@@ -298,12 +298,25 @@ For `D:\Notes\Daily\today.md` with the root `D:\Notes`, the page is
 from the current page URL, and it ignores unknown messages.
 
 **Find bar.** Ctrl+F shows the find bar of WebView2; mdviewer has no search code. The page
-sends `escape`, and Rust decides (`viewer::FindBar`): if a find key (Ctrl+F, F3) was pressed
-after the last Escape, Escape closes the find bar (`platform::close_find_bar`), else the
-window. Rust watches the find keys with the `AcceleratorKeyPressed` event
-(`platform::watch_find_keys`), because the browser sometimes handles Ctrl+F before the page
-gets the key. WebView2 cannot tell whether the find bar is open, so after the user closes
-it inside the find bar, the next Escape in the page does nothing visible.
+sends `escape`, and Rust decides (`viewer::FindBar`): if the find bar is open, Escape closes
+it (`platform::close_find_bar`), else the window. WebView2 has no API that tells whether
+the find bar is open, so two sources tell Rust:
+
+- the find keys (Ctrl+F, F3), from the `AcceleratorKeyPressed` event
+  (`platform::watch_find_keys`); the browser sometimes handles Ctrl+F before the page gets
+  the key;
+- the find bar window, from a Windows event hook on the WebView2 process
+  (`platform::watch_find_bar`, `SetWinEventHook`). It sees the window appear and disappear,
+  also after Escape inside the find bar or a click on its X. When it disappears, the page
+  gets the keyboard focus back: the find bar is an activated window and otherwise keeps
+  the focus. Only when the user is still in mdviewer, so the focus is never taken from
+  another program.
+
+The hook finds the find bar by window details that Microsoft does not document: a window
+that mdviewer owns, with the tool-window style and without the topmost style (measured;
+see `is_find_bar_style`). If a WebView2 update changes them, only the find keys are left:
+then Escape after a close inside the find bar needs two presses, and the focus stays with
+the hidden find bar until a click.
 
 **Links.** The page script sends every link click to Rust. The navigation handler is
 not used for this, because a `<meta refresh>` would then open a website without a
@@ -619,4 +632,5 @@ A port to macOS (WKWebView) or Linux (WebKitGTK) must add `platform/macos/` or
 | 2026-11-27 | Block references (`#^id`) later | They need a parser for `^id` at the end of blocks. The author agreed to do them later. |
 | 2026-12-15 | Ctrl+F uses the find bar of WebView2; mdviewer has no search code | wry keeps the browser keys on, so Ctrl+F shows the find bar of Edge. Tested: it finds text in embedded notes, code and footnotes, highlights all matches, shows their number, and Enter, Shift+Enter and Escape work. Own code (a find bar in the page script, or the `ICoreWebView2Find` API) would only copy it. |
 | 2026-12-15 | Escape closes the find bar first, then the window; Rust remembers the find keys | Before, Escape in the page closed the window while the find bar was open (tested). WebView2 cannot tell whether its find bar is open (the Find API gives no match count for it), but `ICoreWebView2Find::Stop` closes it. The page did not see Ctrl+F in 1 of 4 runs, so Rust watches the keys with `AcceleratorKeyPressed` (5 of 5 runs correct). The cost: after the user closes the find bar inside it, one Escape in the page does nothing. One extra key press is better than a closed window. |
+| 2026-12-15 | A Windows event hook (`SetWinEventHook`) on the WebView2 process watches the find bar window | WebView2 has no event for the find bar. Without the hook, a close inside the find bar (Escape, X) was not seen: the next Escape in the page did nothing, and the keyboard stayed with the hidden find bar until a click (the author confirmed it). The hook uses undocumented window styles; the first rule (without no-activate) failed in 4 of 5 runs, because the find bar has that style for a moment when it shows. The rule "tool window, not topmost" was correct in 10 of 10 runs. If it breaks, mdviewer falls back to the find keys. The author asked for a solution without the extra Escape. |
 | 2026-12-15 | The browser parts get the theme choice (`PreferredColorScheme`) | Without it, the find bar stays light on a dark page (tested). The page itself still uses `data-theme`, because the setting does not change the page in InPrivate mode (tested 2026-11-06). |

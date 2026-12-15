@@ -17,6 +17,7 @@
 //! | `set_browser_theme` | Gives the theme choice to the parts that the engine draws itself (find bar, scroll bars, dropdown lists). | `PreferredColorScheme` |
 //! | `close_find_bar` | Closes the find bar of the engine (Ctrl+F). Nothing happens if it is not open. | `ICoreWebView2Find::Stop` |
 //! | `watch_find_keys` | Calls a function when the user presses a key that opens the find bar (Ctrl+F, F3), also when the engine handles the key before the page. | `AcceleratorKeyPressed` |
+//! | `watch_find_bar` | Calls a function with a `FindBarChange` when the find bar of the engine opens or closes, also when the user closes it inside the find bar. | `SetWinEventHook` on the WebView2 process |
 //! | `install_request_filter` | Sends each request of the web view through `network::block_reason`. Must fail if it cannot (fail closed). | `WebResourceRequested` |
 //! | `pick_markdown_file` | The native "Open" dialog. `Ok(None)` when the user cancels. | `IFileOpenDialog` |
 //! | `open_external` | Opens an `http`, `https` or `mailto` address in the default program. Checks the scheme again. | `ShellExecuteW` |

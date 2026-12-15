@@ -91,10 +91,16 @@ pub enum Message {
     /// The user pressed Escape in the page. It closes the find bar or the window (see
     /// [`FindBar`]).
     Escape,
-    /// The user pressed a key that opens the find bar of WebView2 (Ctrl+F, F3). Not a
-    /// page message: it comes from `platform::watch_find_keys`, because the page does
-    /// not always get these keys.
+    /// The find bar of WebView2 opened, or the user pressed a key that opens it (Ctrl+F,
+    /// F3). Not a page message: it comes from `platform::watch_find_keys` (the page does
+    /// not always get these keys) and from `platform::watch_find_bar`.
     Find,
+    /// The find bar of WebView2 closed (from `platform::watch_find_bar`). With
+    /// `user_in_app`, the page gets the keyboard focus back.
+    FindBarClosed {
+        /// The user is still in mdviewer (see `platform::FindBarChange`).
+        user_in_app: bool,
+    },
     /// The user selected a theme.
     Theme(ThemeChoice),
     /// The user selected whether remote images load.
@@ -291,6 +297,24 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
     if let Err(error) = platform::watch_find_keys(&webview, on_find) {
         log::warn!("cannot watch the find keys: {error}");
     }
+    // The find bar window itself: it also tells when the user closes the find bar inside
+    // it (Escape, X). Without it, the find keys still work, but then the first Escape in
+    // the page after such a close does nothing, and the keyboard stays with the hidden
+    // find bar until a click.
+    let bar_proxy = event_loop.create_proxy();
+    let on_bar = Box::new(move |change| {
+        let message = match change {
+            platform::FindBarChange::Opened => Message::Find,
+            platform::FindBarChange::Closed { user_in_app } => {
+                Message::FindBarClosed { user_in_app }
+            }
+        };
+        // An error only means that the event loop has ended.
+        let _ = bar_proxy.send_event(message);
+    });
+    if let Err(error) = platform::watch_find_bar(&webview, &window, on_bar) {
+        log::warn!("cannot watch the find bar: {error}");
+    }
 
     log::debug!("window created {:.0?} after start", started.elapsed());
 
@@ -484,6 +508,15 @@ pub fn run(page: Page, saved: Saved, started: Instant) -> Result<(), Box<dyn Err
             }
             Event::UserEvent(Message::PageError(text)) => log::warn!("page: {text}"),
             Event::UserEvent(Message::Find) => find_bar.opened(),
+            Event::UserEvent(Message::FindBarClosed { user_in_app }) => {
+                find_bar.closed();
+                // The find bar keeps the keyboard focus after it closes (it was the
+                // active window). Only if the user is still in mdviewer: never take the
+                // focus from another program.
+                if user_in_app && let Err(error) = webview.focus() {
+                    log::warn!("cannot give the focus back to the page: {error}");
+                }
+            }
             Event::UserEvent(Message::Escape) => match find_bar.escape() {
                 EscapeAction::CloseFindBar => {
                     if let Err(error) = platform::close_find_bar(&webview) {
@@ -521,22 +554,31 @@ pub enum EscapeAction {
 /// Whether the find bar of WebView2 (Ctrl+F) can be open, so that Escape closes the find
 /// bar and not the window.
 ///
-/// The find bar is not part of the page, and WebView2 cannot tell whether it is open:
-/// the Find API gives no match count for the find bar of Ctrl+F (tested 2026-12-15).
-/// So mdviewer remembers that a find key was pressed. Escape inside the find bar closes
-/// it without a message to mdviewer. Then the next Escape in the page only "closes" the
-/// closed find bar, and a second Escape closes the window. One extra key press is
-/// better than a closed window.
+/// The find bar is not part of the page, and WebView2 has no API that tells whether it
+/// is open (the Find API gives no match count for the find bar of Ctrl+F, tested
+/// 2026-12-15). Two sources tell the viewer:
+/// - "opened": a find key (Ctrl+F, F3), or the find bar window appeared;
+/// - "closed": the find bar window disappeared (Escape inside it, its X, or Escape in
+///   the page), from `platform::watch_find_bar`.
+///
+/// If the window hook does not work (it uses window details that Microsoft does not
+/// document), only the find keys are left: then the first Escape in the page after the
+/// user closed the find bar inside it does nothing. That is better than a closed window.
 #[derive(Debug, Default)]
 pub struct FindBar {
-    /// A find key was pressed after the last Escape in the page.
+    /// The find bar opened (or a find key was pressed), and it did not close since.
     maybe_open: bool,
 }
 
 impl FindBar {
-    /// The page saw Ctrl+F or F3: the browser opens its find bar.
+    /// The find bar opened, or the user pressed Ctrl+F or F3.
     pub fn opened(&mut self) {
         self.maybe_open = true;
+    }
+
+    /// The find bar window disappeared.
+    pub fn closed(&mut self) {
+        self.maybe_open = false;
     }
 
     /// The page saw Escape. Returns what it does, and forgets the find bar.
@@ -1288,6 +1330,25 @@ mod tests {
     #[test]
     fn escape_closes_the_find_bar_first_and_then_the_window() {
         let mut find_bar = FindBar::default();
+        find_bar.opened();
+        assert_eq!(find_bar.escape(), EscapeAction::CloseFindBar);
+        assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);
+    }
+
+    #[test]
+    fn after_the_find_bar_closed_itself_one_escape_closes_the_window() {
+        // Ctrl+F, then Escape inside the find bar (or its X): the window hook reports it.
+        let mut find_bar = FindBar::default();
+        find_bar.opened();
+        find_bar.closed();
+        assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);
+    }
+
+    #[test]
+    fn the_find_bar_can_open_again_after_it_closed() {
+        let mut find_bar = FindBar::default();
+        find_bar.opened();
+        find_bar.closed();
         find_bar.opened();
         assert_eq!(find_bar.escape(), EscapeAction::CloseFindBar);
         assert_eq!(find_bar.escape(), EscapeAction::CloseWindow);

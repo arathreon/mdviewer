@@ -15,7 +15,7 @@ mod webview;
 
 pub use dialog::{pick_markdown_file, show_message};
 pub use files::{normal_form, same_name};
-pub use find::{close_find_bar, watch_find_keys};
+pub use find::{FindBarChange, close_find_bar, watch_find_bar, watch_find_keys};
 pub use folders::{config_base, local_data_base};
 pub use registration::{
     choose_default_program, register_markdown_files, registered_program, unregister_markdown_files,
